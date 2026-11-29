@@ -31,6 +31,7 @@ import {
   type StaffUser,
   type AttendanceStatus
 } from '../utils/auth';
+import { validatePasswordClient } from '../utils/security';
 
 export type { StaffUser };
 
@@ -191,8 +192,9 @@ export default function LoginModal({
       return;
     }
 
-    if (regPassword.length < 4) {
-      setRegError('Password must be at least 4 characters long.');
+    const pwdCheck = validatePasswordClient(regPassword);
+    if (!pwdCheck.valid) {
+      setRegError(pwdCheck.error || 'Password does not meet security requirements.');
       return;
     }
 
@@ -279,8 +281,9 @@ export default function LoginModal({
     if (!currentUser) return;
     setProfileErr('');
     setProfileMsg('');
-    if (newPwd.length < 4) {
-      setProfileErr('New password must be at least 4 characters long.');
+    const pwdCheck = validatePasswordClient(newPwd);
+    if (!pwdCheck.valid) {
+      setProfileErr(pwdCheck.error || 'Password does not meet security requirements.');
       return;
     }
     setIsUpdatingProfile(true);

@@ -214,7 +214,7 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
 
     setIsLoading(true);
     try {
-      // 🚀 SEND DATA TO BACKEND REST API (Neon Cloud Database)
+      // 🚀 SEND DATA TO BACKEND REST API (Canonical pricing enforced on server)
       const response = await axios.post(`${API_BASE_URL}/api/orders`, {
         fullName,
         age,
@@ -222,7 +222,7 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
         phone,
         doctor,
         testsList: selectedTests,
-        totalAmount: finalAmount
+        discount
       });
 
       const savedOrder = response.data;
@@ -230,9 +230,10 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
       onPatientRegistered(savedOrder);
       setShowBarcodePreview(true);
 
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error saving to cloud database:', error);
-      alert('Failed to save patient in database. Is backend running?');
+      const errMsg = error?.response?.data?.error || 'Failed to save patient order. Check your connection or permissions.';
+      alert(errMsg);
     } finally {
       setIsLoading(false);
     }

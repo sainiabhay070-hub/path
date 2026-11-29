@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { X, Printer, Download, QrCode } from 'lucide-react';
 import { getDepartmentForTest } from '../utils/testParameters';
+import { escapeHtml } from '../utils/security';
 
 interface ReportModalProps {
   isOpen: boolean;
@@ -56,11 +57,30 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
       return;
     }
 
+    const safeId = escapeHtml(order.id);
+    const safePatient = escapeHtml(order.patient);
+    const safeUhid = escapeHtml(order.uhid || 'UHID-PENDING');
+    const safeBarcode = escapeHtml(order.barcode);
+    const safeDoctor = escapeHtml(order.doctor || 'Self / Walk-in');
+    const safeSampleTime = escapeHtml(sampleTime);
+    const safeReportTime = escapeHtml(reportTime);
+    const safeVial = escapeHtml(order.vial || 'Whole Blood (EDTA)');
+    const safeDept = escapeHtml(deptInfo.department);
+    const safeTests = escapeHtml(order.tests || 'COMPLETE BLOOD COUNT (CBC)');
+    const safeNotes = escapeHtml(
+      order.notes ||
+        (isApproved
+          ? 'All test observations reviewed and validated by pathologist. Clinical correlation suggested.'
+          : 'Observations recorded. Awaiting final verification by Pathologist.')
+    );
+
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Medical_Report_${order.id}</title>
+          <meta charset="utf-8">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+          <title>Medical_Report_${safeId}</title>
           <style>
             @page { size: A4 portrait; margin: 12mm; }
             body { font-family: system-ui, -apple-system, sans-serif; color: #1e293b; margin: 0; padding: 15px; font-size: 11px; line-height: 1.35; }
@@ -100,17 +120,17 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
           </div>
 
           <div class="demo-box">
-            <div><span class="demo-label">Patient Name</span><span class="demo-val">${order.patient}</span></div>
-            <div><span class="demo-label">UHID / ID</span><span class="demo-val">${order.uhid || 'UHID-PENDING'}</span></div>
-            <div><span class="demo-label">Order ID</span><span class="demo-val">${order.id}</span></div>
-            <div><span class="demo-label">Barcode</span><span class="demo-val">${order.barcode}</span></div>
-            <div><span class="demo-label">Ref Doctor</span><span class="demo-val">${order.doctor || 'Self / Walk-in'}</span></div>
-            <div><span class="demo-label">Sample Time</span><span class="demo-val">${sampleTime}</span></div>
-            <div><span class="demo-label">Report Status</span><span class="demo-val">${reportTime}</span></div>
-            <div><span class="demo-label">Sample Type</span><span class="demo-val">${order.vial || 'Whole Blood (EDTA)'}</span></div>
+            <div><span class="demo-label">Patient Name</span><span class="demo-val">${safePatient}</span></div>
+            <div><span class="demo-label">UHID / ID</span><span class="demo-val">${safeUhid}</span></div>
+            <div><span class="demo-label">Order ID</span><span class="demo-val">${safeId}</span></div>
+            <div><span class="demo-label">Barcode</span><span class="demo-val">${safeBarcode}</span></div>
+            <div><span class="demo-label">Ref Doctor</span><span class="demo-val">${safeDoctor}</span></div>
+            <div><span class="demo-label">Sample Time</span><span class="demo-val">${safeSampleTime}</span></div>
+            <div><span class="demo-label">Report Status</span><span class="demo-val">${safeReportTime}</span></div>
+            <div><span class="demo-label">Sample Type</span><span class="demo-val">${safeVial}</span></div>
           </div>
 
-          <div class="test-header">${deptInfo.department} — ${order.tests || 'COMPLETE BLOOD COUNT (CBC)'}</div>
+          <div class="test-header">${safeDept} — ${safeTests}</div>
 
           <table>
             <thead>
@@ -131,10 +151,10 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
                 </tr>
               ` : testResults.map(r => `
                 <tr>
-                  <td><strong>${r.parameter}</strong></td>
-                  <td style="text-align: center;" class="${r.flag === 'HIGH' ? 'high' : r.flag === 'LOW' ? 'low' : ''}"><strong>${r.observed}</strong></td>
-                  <td style="text-align: center; color: #64748b;">${r.unit}</td>
-                  <td style="text-align: center;">${r.normal}</td>
+                  <td><strong>${escapeHtml(r.parameter)}</strong></td>
+                  <td style="text-align: center;" class="${r.flag === 'HIGH' ? 'high' : r.flag === 'LOW' ? 'low' : ''}"><strong>${escapeHtml(r.observed)}</strong></td>
+                  <td style="text-align: center; color: #64748b;">${escapeHtml(r.unit)}</td>
+                  <td style="text-align: center;">${escapeHtml(r.normal)}</td>
                   <td style="text-align: right;">
                     ${r.flag === 'HIGH' ? `<span class="badge badge-high">HIGH</span>` :
                       r.flag === 'LOW' ? `<span class="badge badge-low">LOW</span>` :
@@ -148,13 +168,13 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
           </table>
 
           <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; padding: 6px 10px; font-size: 10px; margin-bottom: 12px;">
-            <strong>Clinical Note:</strong> ${order.notes || (isApproved ? 'All test observations reviewed and validated by pathologist. Clinical correlation suggested.' : 'Observations recorded. Awaiting final verification by Pathologist.')}
+            <strong>Clinical Note:</strong> ${safeNotes}
           </div>
 
           <div class="sign-area">
             <div>
               <div style="font-size: 9px; color: #64748b;">
-                <strong>Authenticity ID:</strong> ${order.id}-AUTH-99<br/>
+                <strong>Authenticity ID:</strong> ${safeId}-AUTH-99<br/>
                 Tamper-proof digital medical record.
               </div>
             </div>
@@ -182,14 +202,22 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
     }, 250);
   };
 
-  // 💾 Method 2: Direct File Download
+  // 💾 Method 2: Direct File Download (XSS-Sanitized + Strict CSP)
   const handleDownloadDirectFile = () => {
+    const safeId = escapeHtml(order.id);
+    const safePatient = escapeHtml(order.patient);
+    const safeUhid = escapeHtml(order.uhid || 'UHID-PENDING');
+    const safeBarcode = escapeHtml(order.barcode);
+    const safeDept = escapeHtml(deptInfo.department);
+    const safeTests = escapeHtml(order.tests || 'COMPLETE BLOOD COUNT (CBC)');
+
     const reportHtml = `
       <!DOCTYPE html>
       <html>
         <head>
           <meta charset="utf-8">
-          <title>Medical_Report_${order.id}</title>
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+          <title>Medical_Report_${safeId}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 30px; color: #1e293b; max-width: 800px; margin: auto; }
             .header { border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px; }
@@ -207,9 +235,9 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
             <p style="margin:0; font-size:10px; color:#64748b;">Plot 14, Health City Complex, Central Delhi | Phone: +91 11 2345 6789</p>
           </div>
           <div class="box">
-            <strong>Patient:</strong> ${order.patient} | <strong>UHID:</strong> ${order.uhid || 'UHID-PENDING'} | <strong>Order ID:</strong> ${order.id} | <strong>Barcode:</strong> ${order.barcode}
+            <strong>Patient:</strong> ${safePatient} | <strong>UHID:</strong> ${safeUhid} | <strong>Order ID:</strong> ${safeId} | <strong>Barcode:</strong> ${safeBarcode}
           </div>
-          <h3 style="background:#0f172a; color:white; padding:5px 10px; border-radius:4px; font-size:11px; margin:0;">HEMATOLOGY — ${order.tests || 'COMPLETE BLOOD COUNT (CBC)'}</h3>
+          <h3 style="background:#0f172a; color:white; padding:5px 10px; border-radius:4px; font-size:11px; margin:0;">${safeDept} — ${safeTests}</h3>
           <table>
             <thead>
               <tr><th>Test Parameter</th><th>Observed Value</th><th>Unit</th><th>Reference Range</th><th>Status</th></tr>
@@ -223,11 +251,11 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
                 </tr>
               ` : testResults.map(r => `
                 <tr>
-                  <td><strong>${r.parameter}</strong></td>
-                  <td><strong>${r.observed}</strong></td>
-                  <td>${r.unit}</td>
-                  <td>${r.normal}</td>
-                  <td>${r.flag}</td>
+                  <td><strong>${escapeHtml(r.parameter)}</strong></td>
+                  <td><strong>${escapeHtml(r.observed)}</strong></td>
+                  <td>${escapeHtml(r.unit)}</td>
+                  <td>${escapeHtml(r.normal)}</td>
+                  <td>${escapeHtml(r.flag)}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -249,8 +277,9 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const cleanName = typeof order.patient === 'string' ? order.patient.split(' ')[0] : 'Report';
-    a.download = `Medical_Report_${order.id}_${cleanName}.html`;
+    const rawFirst = typeof order.patient === 'string' ? order.patient.split(' ')[0] : 'Report';
+    const cleanName = rawFirst.replace(/[^a-zA-Z0-9_-]/g, '') || 'Report';
+    a.download = `Medical_Report_${String(order.id).replace(/[^a-zA-Z0-9_-]/g, '')}_${cleanName}.html`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

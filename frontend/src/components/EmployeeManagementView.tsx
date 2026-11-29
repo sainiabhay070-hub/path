@@ -31,6 +31,7 @@ import {
   type StaffUser,
   type AttendanceStatus
 } from '../utils/auth';
+import { validatePasswordClient } from '../utils/security';
 
 interface AuditLogEntry {
   id: string;
@@ -249,8 +250,9 @@ export default function EmployeeManagementView({
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetTarget) return;
-    if (newPasswordInput.length < 4) {
-      showFeedback('error', 'Password must be at least 4 characters long');
+    const pwdCheck = validatePasswordClient(newPasswordInput);
+    if (!pwdCheck.valid) {
+      showFeedback('error', pwdCheck.error || 'Password does not meet complexity policy.');
       return;
     }
     setIsResettingPwd(true);
@@ -551,9 +553,13 @@ export default function EmployeeManagementView({
                                 <span>Authorized</span>
                               </span>
                             ) : (
-                              <span className="inline-flex items-center space-x-1 text-[10px] font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full border border-rose-200">
+                              <span className={`inline-flex items-center space-x-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                !emp.lastLoginAt
+                                  ? 'text-amber-700 bg-amber-50 border-amber-200'
+                                  : 'text-rose-700 bg-rose-100 border-rose-200'
+                              }`}>
                                 <XCircle className="h-3 w-3" />
-                                <span>Suspended</span>
+                                <span>{!emp.lastLoginAt ? 'Pending Approval' : 'Suspended'}</span>
                               </span>
                             )}
                           </div>
@@ -712,9 +718,9 @@ export default function EmployeeManagementView({
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                           log.action === 'LOGIN_SUCCESS'
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : log.action === 'LOGIN_FAILED' || log.action === 'ACCOUNT_DELETED'
+                            : log.action === 'LOGIN_FAILED' || log.action === 'ACCOUNT_DELETED' || log.action === 'ACCOUNT_LOCKED'
                             ? 'bg-rose-50 text-rose-700 border-rose-200'
-                            : log.action === 'ACCOUNT_CREATED'
+                            : log.action === 'ACCOUNT_CREATED' || log.action === 'LOGOUT'
                             ? 'bg-blue-50 text-blue-700 border-blue-200'
                             : 'bg-amber-50 text-amber-700 border-amber-200'
                         }`}

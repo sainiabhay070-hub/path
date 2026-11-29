@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import { X, Printer, CheckCircle2, QrCode } from 'lucide-react';
+import { escapeHtml } from '../utils/security';
 
 interface ThermalReceiptModalProps {
   isOpen: boolean;
@@ -22,11 +23,25 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
       return;
     }
 
+    const safeId = escapeHtml(order.id);
+    const safeUhid = escapeHtml(order.uhid || 'UHID-8921');
+    const safeTime = escapeHtml(order.time || '10:30 AM');
+    const safePatient = escapeHtml(order.patient);
+    const safePhone = escapeHtml(order.phone || '—');
+    const safeDoctor = escapeHtml(order.doctor || 'Self / Walk-in');
+    const safeTests = escapeHtml(order.tests || 'Complete Blood Count (CBC)');
+    const safeBarcode = escapeHtml(order.barcode);
+    const safeDiscount = Number(order.discountAmount || 0).toFixed(2);
+    const safeTotal = Number(order.totalAmount || 0).toFixed(2);
+    const safeSubtotal = (Number(order.totalAmount || 0) + Number(order.discountAmount || 0)).toFixed(2);
+
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Receipt_${order.id}</title>
+          <meta charset="utf-8">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+          <title>Receipt_${safeId}</title>
           <style>
             @page { size: 80mm auto; margin: 3mm; }
             body { 
@@ -61,11 +76,11 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
           <div class="divider"></div>
 
           <table>
-            <tr><td><strong>Bill No:</strong> ${order.id}</td><td class="text-right"><strong>Date:</strong> Today</td></tr>
-            <tr><td><strong>UHID:</strong> ${order.uhid || 'UHID-8921'}</td><td class="text-right"><strong>Time:</strong> ${order.time || '10:30 AM'}</td></tr>
-            <tr><td colspan="2"><strong>Patient:</strong> ${order.patient}</td></tr>
-            <tr><td colspan="2"><strong>Phone:</strong> ${order.phone || '9027685004'}</td></tr>
-            <tr><td colspan="2"><strong>Ref By:</strong> ${order.doctor || 'Self / Walk-in'}</td></tr>
+            <tr><td><strong>Bill No:</strong> ${safeId}</td><td class="text-right"><strong>Date:</strong> Today</td></tr>
+            <tr><td><strong>UHID:</strong> ${safeUhid}</td><td class="text-right"><strong>Time:</strong> ${safeTime}</td></tr>
+            <tr><td colspan="2"><strong>Patient:</strong> ${safePatient}</td></tr>
+            <tr><td colspan="2"><strong>Phone:</strong> ${safePhone}</td></tr>
+            <tr><td colspan="2"><strong>Ref By:</strong> ${safeDoctor}</td></tr>
           </table>
 
           <div class="divider"></div>
@@ -76,8 +91,8 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
             </thead>
             <tbody>
               <tr>
-                <td>${order.tests || 'Complete Blood Count (CBC)'}</td>
-                <td class="text-right">${order.totalAmount || 350}.00</td>
+                <td>${safeTests}</td>
+                <td class="text-right">${safeSubtotal}</td>
               </tr>
             </tbody>
           </table>
@@ -85,11 +100,11 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
           <div class="divider"></div>
 
           <table>
-            <tr><td>Subtotal:</td><td class="text-right">₹${order.totalAmount || 350}.00</td></tr>
-            <tr><td>Discount:</td><td class="text-right">₹0.00</td></tr>
+            <tr><td>Subtotal:</td><td class="text-right">₹${safeSubtotal}</td></tr>
+            <tr><td>Discount:</td><td class="text-right">₹${safeDiscount}</td></tr>
             <tr class="bold" style="font-size: 13px;">
               <td>TOTAL PAID:</td>
-              <td class="text-right">₹${order.totalAmount || 350}.00</td>
+              <td class="text-right">₹${safeTotal}</td>
             </tr>
             <tr><td>Payment Mode:</td><td class="text-right bold">UPI / CASH</td></tr>
             <tr><td>Balance Due:</td><td class="text-right">₹0.00</td></tr>
@@ -99,7 +114,7 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
 
           <div class="text-center" style="font-size: 10px; margin-top: 6px;">
             <div class="bold">PAID & VERIFIED</div>
-            <div>Sample Barcode: ${order.barcode}</div>
+            <div>Sample Barcode: ${safeBarcode}</div>
             <div style="margin-top: 4px; font-size: 8px;">Reports available online within 4 hours.</div>
             <div style="font-size: 8px;">*** Thank you! Stay Healthy ***</div>
           </div>

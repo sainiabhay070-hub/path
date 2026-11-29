@@ -58,6 +58,10 @@ export default function App() {
   const [employeeRefreshCount, setEmployeeRefreshCount] = useState(0);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [loginModalInitialTab, setLoginModalInitialTab] = useState<'switch' | 'login' | 'register' | 'profile'>('switch');
+  const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+  const [resetAdminPassword, setResetAdminPassword] = useState('');
+  const [resetError, setResetError] = useState('');
+  const [isResettingDb, setIsResettingDb] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedOrderForEntry, setSelectedOrderForEntry] = useState<any>(null);
@@ -163,21 +167,34 @@ export default function App() {
     setSelectedOrderForEntry(null);
   };
 
-  const handleResetDatabase = async () => {
-    if (window.confirm("⚠️ SECURITY AUDIT CONFIRMATION: Are you sure you want to delete all test patients, orders and reports? This will wipe the Neon Cloud Database and reset inventory.")) {
-      try {
-        await axios.delete(`${API_BASE_URL}/api/orders/clean-all`, {
-          headers: {
-            'X-Admin-Key': 'PLMS_SECURE_ADMIN_MASTER_2026'
-          }
-        });
-        setOrders([]);
-        alert("✅ All records successfully cleaned and inventory reset to initial state!");
-        await fetchOrders();
-      } catch (err: any) {
-        const msg = err.response?.data?.error || err.message || 'Failed to wipe database';
-        alert(`Security Error: ${msg}`);
-      }
+  const handleResetDatabase = () => {
+    setResetAdminPassword('');
+    setResetError('');
+    setIsResetModalOpen(true);
+  };
+
+  const confirmResetDatabase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetAdminPassword) {
+      setResetError('Enter your Administrator password to confirm database wipe.');
+      return;
+    }
+    setIsResettingDb(true);
+    setResetError('');
+    try {
+      await axios.delete(`${API_BASE_URL}/api/orders/clean-all`, {
+        data: { adminPassword: resetAdminPassword }
+      });
+      setOrders([]);
+      setIsResetModalOpen(false);
+      setResetAdminPassword('');
+      alert('✅ All records successfully cleaned and inventory reset under verified Admin password!');
+      await fetchOrders();
+    } catch (err: any) {
+      const msg = err.response?.data?.error || err.message || 'Failed to wipe database';
+      setResetError(msg);
+    } finally {
+      setIsResettingDb(false);
     }
   };
 
@@ -189,11 +206,13 @@ export default function App() {
     } catch (err: any) {
       const msg = err.response?.data?.error || err.message;
       alert(`Approval error: ${msg}`);
-      setOrders(orders.map(o => o.id === orderId ? { ...o, status: 'APPROVED', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' } : o));
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await axios.post(`${API_BASE_URL}/api/auth/logout`);
+    } catch {}
     clearAuthSession();
     setCurrentUser(null);
     setOrders([]);
@@ -973,6 +992,56 @@ export default function App() {
         onClose={() => setSelectedOrderForWhatsApp(null)}
         order={selectedOrderForWhatsApp}
       />
+
+      {/* ADMIN PASSWORD RE-AUTH MODAL FOR DATABASE WIPE */}
+      {isResetModalOpen && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-rose-200">
+            <div className="p-4 bg-rose-700 text-white flex items-center space-x-2">
+              <AlertTriangle className="h-5 w-5" />
+              <h3 className="font-bold text-sm">Security Re-Authentication Required</h3>
+            </div>
+            <form onSubmit={confirmResetDatabase} className="p-5 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                Deleting all patient records, orders, and reports is a permanent destructive action. Enter your active Administrator password to confirm.
+              </p>
+              {resetError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg font-medium">
+                  {resetError}
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Administrator Password *</label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={resetAdminPassword}
+                  onChange={(e) => setResetAdminPassword(e.target.value)}
+                  placeholder="Enter your Lab Admin password"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setIsResetModalOpen(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isResettingDb}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold cursor-pointer"
+                >
+                  {isResettingDb ? 'Verifying & Wiping...' : 'Confirm Database Wipe'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );

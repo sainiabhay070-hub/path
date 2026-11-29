@@ -50,7 +50,7 @@ export default function WhatsAppModal({ isOpen, onClose, order }: WhatsAppModalP
   const handleOpenWhatsAppWeb = () => {
     const encodedText = encodeURIComponent(messageText);
     const waUrl = `https://api.whatsapp.com/send?phone=91${cleanPhone}&text=${encodedText}`;
-    window.open(waUrl, '_blank');
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
 
   return (

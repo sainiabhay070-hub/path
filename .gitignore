@@ -11,3 +11,7 @@ build/
 .idea/
 coverage/
 generated/
+.server_secrets.json
+.revoked_tokens.json
+backend/data/.server_secrets.json
+backend/data/.revoked_tokens.json

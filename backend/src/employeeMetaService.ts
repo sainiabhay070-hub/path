@@ -21,6 +21,9 @@ export interface EmployeeHRProfile {
 export type AuditAction =
   | 'LOGIN_SUCCESS'
   | 'LOGIN_FAILED'
+  | 'LOGOUT'
+  | 'ACCOUNT_LOCKED'
+  | 'ACCOUNT_PENDING'
   | 'ACCOUNT_CREATED'
   | 'PROFILE_UPDATED'
   | 'STATUS_CHANGED'
@@ -43,6 +46,7 @@ interface EmployeeMetaStore {
   profiles: Record<string, EmployeeHRProfile>;
   auditLogs: AuthAuditLog[];
   nextEmpSeq: number;
+  tokenInvalidBefore: Record<string, number>; // Unix timestamp (seconds) per userId
 }
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
@@ -91,7 +95,8 @@ class EmployeeMetaService {
   private store: EmployeeMetaStore = {
     profiles: {},
     auditLogs: [],
-    nextEmpSeq: 1001
+    nextEmpSeq: 1001,
+    tokenInvalidBefore: {}
   };
 
   constructor() {
@@ -113,7 +118,8 @@ class EmployeeMetaService {
         this.store = {
           profiles: parsed.profiles || {},
           auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-          nextEmpSeq: typeof parsed.nextEmpSeq === 'number' ? parsed.nextEmpSeq : 1001
+          nextEmpSeq: typeof parsed.nextEmpSeq === 'number' ? parsed.nextEmpSeq : 1001,
+          tokenInvalidBefore: parsed.tokenInvalidBefore || {}
         };
       }
     } catch (e) {
@@ -183,10 +189,27 @@ class EmployeeMetaService {
   }
 
   public deleteProfile(userId: string) {
+    let changed = false;
     if (this.store.profiles[userId]) {
       delete this.store.profiles[userId];
+      changed = true;
+    }
+    if (this.store.tokenInvalidBefore[userId]) {
+      delete this.store.tokenInvalidBefore[userId];
+      changed = true;
+    }
+    if (changed) {
       this.saveToFile();
     }
+  }
+
+  public revokeUserTokensBefore(userId: string, timestampSec?: number) {
+    this.store.tokenInvalidBefore[userId] = timestampSec ?? Math.floor(Date.now() / 1000);
+    this.saveToFile();
+  }
+
+  public getUserTokenInvalidBefore(userId: string): number {
+    return this.store.tokenInvalidBefore[userId] || 0;
   }
 
   public recordAudit(entry: Omit<AuthAuditLog, 'id' | 'timestamp'>): AuthAuditLog {

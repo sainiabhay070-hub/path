@@ -27,6 +27,7 @@ import {
   setAuthSession,
   type StaffUser
 } from '../utils/auth';
+import { validatePasswordClient } from '../utils/security';
 
 interface EmployeeAuthScreenProps {
   onAuthenticated: (user: StaffUser) => void;
@@ -169,8 +170,9 @@ export default function EmployeeAuthScreen({
       return;
     }
 
-    if (regPassword.length < 4) {
-      setRegError('Password must be at least 4 characters long.');
+    const pwdCheck = validatePasswordClient(regPassword);
+    if (!pwdCheck.valid) {
+      setRegError(pwdCheck.error || 'Password does not meet security complexity requirements.');
       return;
     }
 
@@ -183,7 +185,7 @@ export default function EmployeeAuthScreen({
         role: regRole,
         designation: regDesignation.trim(),
         department: regDepartment.trim(),
-        phone: regPhone.trim() || '+91 98000 00000',
+        phone: regPhone.trim() || '+91 9800000000',
         shift: regShift,
         signatureUrl:
           regRole === 'PATHOLOGIST'
@@ -192,8 +194,17 @@ export default function EmployeeAuthScreen({
       });
 
       const data = res.data;
-      if (!data.success || !data.token || !data.user) {
+      if (!data.success) {
         setRegError(data.error || 'Registration failed.');
+        return;
+      }
+
+      if (data.pendingApproval || !data.token) {
+        setRegSuccess(
+          data.message ||
+            'Account submitted! For medical security, your account awaits Lab Administrator approval before you can sign in.'
+        );
+        setRegPassword('');
         return;
       }
 
@@ -523,7 +534,7 @@ export default function EmployeeAuthScreen({
                       required
                       value={regPassword}
                       onChange={(e) => setRegPassword(e.target.value)}
-                      placeholder="Min 4 characters"
+                      placeholder="Min 8 chars (letter + number/symbol)"
                       className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white pr-8 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                     />
                     <button

@@ -1,25 +1,33 @@
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { inventoryService } from './inventoryService';
 import { orderMetaService } from './orderMetaService';
 import { employeeMetaService } from './employeeMetaService';
+import { resolveCanonicalTests } from './testCatalog';
 import {
   securityHeadersMiddleware,
+  sanitizePayloadMiddleware,
   corsOptions,
   generalRateLimiter,
   authRateLimiter,
   dangerRateLimiter,
+  getSafeClientIp,
+  checkAccountLockout,
+  recordAccountLoginFailure,
+  clearAccountLockout,
   sanitizeString,
   sanitizeNumber,
   validatePhone,
+  validatePasswordComplexity,
   hashPassword,
   verifyPassword,
   createAuthToken,
+  revokeAuthToken,
   authenticateOptional,
   requireAuth,
   requireRole,
-  requireMasterAdminKey,
   AuthenticatedRequest
 } from './securityService';
 
@@ -30,19 +38,27 @@ const PORT = process.env.PORT || 5000;
 // -------------------------------------------------------------
 // 1. GLOBAL SECURITY & MIDDLEWARES
 // -------------------------------------------------------------
-// Helmet-grade HTTP Security Headers
+app.disable('x-powered-by');
+if (process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+}
+
+// Helmet-grade + Anti-Cache PHI Security Headers
 app.use(securityHeadersMiddleware);
 
 // Strict Whitelist CORS
 app.use(cors(corsOptions));
 
-// JSON Body Parser with strict 2MB limit (Prevents payload flood attacks)
-app.use(express.json({ limit: '2mb' }));
+// Strict 100KB JSON limit (Thwarts payload DoS)
+app.use(express.json({ limit: '100kb' }));
 
-// General API Rate Limiting (Prevents DoS & brute-forcing)
+// Block prototype pollution keys & non-JSON state-changing payloads (CSRF mitigation)
+app.use(sanitizePayloadMiddleware);
+
+// General API Rate Limiting (Prevents DoS & automated scraping)
 app.use(generalRateLimiter);
 
-// Optional auth token extractor across all incoming requests
+// Optional auth token extractor across incoming requests
 app.use(authenticateOptional);
 
 // -------------------------------------------------------------
@@ -118,7 +134,10 @@ async function getOrCreateDefaultDoctors(tenantId: string) {
   }
 }
 
+let staffVerifiedBoot = false;
+
 async function getOrCreateDefaultStaffUsers(tenantId: string) {
+  if (staffVerifiedBoot) return;
   try {
     const count = await prisma.user.count({ where: { tenantId } });
     if (count === 0) {
@@ -156,7 +175,27 @@ async function getOrCreateDefaultStaffUsers(tenantId: string) {
         ]
       });
       console.log('👥 Default Lab Staff Accounts initialized on Cloud DB with Cryptographic PBKDF2 Hashes!');
+    } else {
+      // Automatically migrate any unhashed legacy database passwords to PBKDF2-SHA512
+      const legacyUsers = await prisma.user.findMany({
+        where: {
+          tenantId,
+          NOT: { passwordHash: { startsWith: 'pbkdf2$' } }
+        },
+        select: { id: true, email: true, passwordHash: true }
+      });
+
+      if (legacyUsers.length > 0) {
+        for (const lu of legacyUsers) {
+          await prisma.user.update({
+            where: { id: lu.id },
+            data: { passwordHash: hashPassword(lu.passwordHash) }
+          });
+        }
+        console.log(`🔐 Security Migration: Upgraded ${legacyUsers.length} legacy password(s) to salted PBKDF2-SHA512 hashes!`);
+      }
     }
+    staffVerifiedBoot = true;
   } catch (e) {
     console.log('Staff initialization note:', e);
   }
@@ -220,6 +259,13 @@ function requireActiveAuth(req: AuthenticatedRequest, res: Response, next: NextF
       if (!req.user?.id) {
         return res.status(401).json({ success: false, error: 'Invalid session' });
       }
+      const invalidBefore = employeeMetaService.getUserTokenInvalidBefore(req.user.id);
+      if (invalidBefore && req.user.iat < invalidBefore) {
+        return res.status(401).json({
+          success: false,
+          error: 'Session invalidated due to password reset, logout, or role update. Please sign in again.'
+        });
+      }
       const dbUser = await prisma.user.findUnique({
         where: { id: req.user.id },
         select: { id: true, role: true, isActive: true, name: true, email: true }
@@ -230,7 +276,7 @@ function requireActiveAuth(req: AuthenticatedRequest, res: Response, next: NextF
       if (!dbUser.isActive) {
         return res.status(403).json({
           success: false,
-          error: 'Employee account has been deactivated/suspended. Contact Administrator.'
+          error: 'Employee account is suspended or awaiting Administrator approval.'
         });
       }
       req.user.role = dbUser.role;
@@ -301,30 +347,51 @@ app.get('/api/orders', requireActiveAuth, async (req: Request, res: Response) =>
 });
 
 // -------------------------------------------------------------
-// 5. CREATE NEW PATIENT & ORDER (Input Sanitized & Persisted)
+// 5. CREATE NEW PATIENT & ORDER (Canonical Server Pricing & Validation)
 // -------------------------------------------------------------
 app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADMIN', 'PHLEBOTOMIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { fullName, age, gender, phone, doctor, testsList, totalAmount } = req.body;
+    const { fullName, age, gender, phone, doctor, testsList, discount } = req.body;
 
-    // 1. Input Sanitization & Validation (XSS Prevention)
+    // 1. Input Sanitization & Strict Validation
     const cleanName = sanitizeString(fullName, 100);
-    if (!cleanName) {
-      return res.status(400).json({ success: false, error: 'Patient name is required' });
+    if (!cleanName || cleanName.length < 2) {
+      return res.status(400).json({ success: false, error: 'Valid patient full name is required' });
     }
 
     const cleanPhone = sanitizeString(phone, 20);
+    if (!validatePhone(cleanPhone)) {
+      return res.status(400).json({ success: false, error: 'Valid 10-13 digit mobile number is required' });
+    }
+
+    // Resolve tests strictly against canonical server price catalog (Never trust client prices!)
+    const canonicalTests = resolveCanonicalTests(testsList);
+    if (canonicalTests.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'At least one valid diagnostic test from the certified lab catalog must be selected.'
+      });
+    }
+
+    const subtotal = canonicalTests.reduce((sum, t) => sum + t.price, 0);
+    const requestedDiscount = sanitizeNumber(discount, 0, subtotal, 0);
+    const isAdmin = req.user!.role === 'LAB_ADMIN' || req.user!.role === 'SUPER_ADMIN';
+    // Non-admin front desk capped at 25% max discount
+    const maxAllowedDiscount = isAdmin ? subtotal : Math.round(subtotal * 0.25);
+    const cleanDiscount = Math.min(requestedDiscount, maxAllowedDiscount);
+    const serverTotalAmount = Math.max(0, subtotal - cleanDiscount);
+
     const cleanAge = Math.floor(sanitizeNumber(age, 1, 130, 30));
     const cleanGender = (gender === 'FEMALE' || gender === 'OTHER') ? gender : 'MALE';
     const cleanDoctor = sanitizeString(doctor, 100) || 'Self / Walk-in';
-    const cleanAmount = sanitizeNumber(totalAmount, 0, 500000, 350);
 
     const tenant = await getOrCreateDefaultTenant();
     const branchId = tenant.branches[0]!.id;
 
-    const uhid = `UHID-${Math.floor(1000 + Math.random() * 9000)}`;
-    const orderNumber = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
-    const barcode = `BAR-${Math.floor(10000 + Math.random() * 90000)}`;
+    // Cryptographically random IDs (Prevents predictable enumeration)
+    const uhid = `UHID-${crypto.randomInt(100000, 999999)}`;
+    const orderNumber = `ORD-${crypto.randomInt(100000, 999999)}`;
+    const barcode = `BAR-${crypto.randomInt(100000, 999999)}`;
 
     // 2. Doctor matching
     let doctorId: string | null = null;
@@ -343,7 +410,7 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
         fullName: cleanName,
         age: cleanAge,
         gender: cleanGender,
-        phone: cleanPhone || '0000000000',
+        phone: cleanPhone,
       }
     });
 
@@ -355,13 +422,14 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
         patientId: patient.id,
         doctorId,
         orderNumber,
-        totalAmount: cleanAmount,
+        totalAmount: serverTotalAmount,
+        discountAmount: cleanDiscount,
         status: 'SAMPLE_COLLECTED',
         samples: {
           create: {
             barcode,
             sampleType: 'Blood',
-            vialColor: 'Purple',
+            vialColor: canonicalTests[0]?.vial || 'Purple',
             collectedAt: new Date()
           }
         },
@@ -377,15 +445,12 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
       }
     });
 
-    // 5. Auto-deduct reagents from inventory audit
-    const inventoryResult = inventoryService.deductForOrder(orderNumber, cleanName, testsList);
+    // 5. Auto-deduct reagents from inventory audit using canonical tests
+    const inventoryResult = inventoryService.deductForOrder(orderNumber, cleanName, canonicalTests);
 
-    // 6. Persist accurate ordered tests list in OrderMetaService
-    const testsStr = Array.isArray(testsList) && testsList.length > 0
-      ? testsList.map((t: any) => sanitizeString(t.name, 100)).join(', ')
-      : 'Complete Blood Count (CBC)';
-    
-    orderMetaService.saveOrderInit(orderNumber, testsStr, Array.isArray(testsList) ? testsList : []);
+    // 6. Persist canonical ordered tests list in OrderMetaService
+    const testsStr = canonicalTests.map((t) => t.name).join(', ');
+    orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests);
 
     res.status(201).json({
       success: true,
@@ -395,11 +460,12 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
       phone: patient.phone,
       doctor: cleanDoctor,
       tests: testsStr,
-      testsList: Array.isArray(testsList) ? testsList : [],
+      testsList: canonicalTests,
       testResults: [],
       notes: '',
       barcode,
       totalAmount: order.totalAmount,
+      discountAmount: cleanDiscount,
       status: 'SAMPLE_COLLECTED',
       badge: 'bg-purple-50 text-purple-700 border-purple-200',
       inventoryDeducted: inventoryResult.deducted
@@ -412,48 +478,55 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
 });
 
 // -------------------------------------------------------------
-// 6. RECORD RESULTS (Technician Observations - Persisted)
+// 6. RECORD RESULTS (Tenant-Scoped + Locked Report Guard)
 // -------------------------------------------------------------
 app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireRole(['TECHNICIAN', 'PATHOLOGIST', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const orderNumber = sanitizeString(req.params.orderNumber, 50);
     const { results, notes } = req.body;
+    const tenant = await getOrCreateDefaultTenant();
 
-    const order = await prisma.testOrder.findUnique({
-      where: { orderNumber }
+    const order = await prisma.testOrder.findFirst({
+      where: { orderNumber, tenantId: tenant.id },
+      include: { report: true }
     });
 
     if (!order) {
-      return res.status(404).json({ success: false, error: 'Order not found' });
+      return res.status(404).json({ success: false, error: 'Order not found in this laboratory' });
     }
 
-    // 1. Update status in Neon PostgreSQL (using upsert so it never throws if report record is missing)
+    if (order.report?.status === 'APPROVED' && req.user!.role === 'TECHNICIAN') {
+      return res.status(409).json({
+        success: false,
+        error: 'Report is already APPROVED and signed by Pathologist. Technicians cannot modify locked reports.'
+      });
+    }
+
+    if (!Array.isArray(results) || results.length === 0) {
+      return res.status(400).json({ success: false, error: 'At least one observation parameter is required' });
+    }
+
     await prisma.testOrder.update({
-      where: { orderNumber },
+      where: { id: order.id },
       data: {
         status: 'IN_LAB',
         report: {
           upsert: {
-            create: {
-              status: 'PENDING_APPROVAL'
-            },
-            update: {
-              status: 'PENDING_APPROVAL'
-            }
+            create: { status: 'PENDING_APPROVAL' },
+            update: { status: 'PENDING_APPROVAL' }
           }
         }
       }
     });
 
-    // 2. Persist the observed values permanently in OrderMetaService
     const cleanNotes = sanitizeString(notes, 1000);
-    const cleanResults = Array.isArray(results) ? results.map((r: any) => ({
+    const cleanResults = results.slice(0, 50).map((r: any) => ({
       name: sanitizeString(r.name, 100),
       value: sanitizeString(r.value, 50),
       unit: sanitizeString(r.unit, 50),
       normalLow: sanitizeNumber(r.normalLow, 0, 100000, 0),
       normalHigh: sanitizeNumber(r.normalHigh, 0, 100000, 100)
-    })) : [];
+    }));
 
     orderMetaService.saveResults(orderNumber, cleanResults, cleanNotes);
 
@@ -470,14 +543,23 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireRole(['TEC
 });
 
 // -------------------------------------------------------------
-// 7. APPROVE REPORT (Pathologist Verification & Digital Signature)
+// 7. APPROVE REPORT (Tenant-Scoped Pathologist Digital Signature)
 // -------------------------------------------------------------
 app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireRole(['PATHOLOGIST', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const orderNumber = sanitizeString(req.params.orderNumber, 50);
+    const tenant = await getOrCreateDefaultTenant();
+
+    const existingOrder = await prisma.testOrder.findFirst({
+      where: { orderNumber, tenantId: tenant.id }
+    });
+
+    if (!existingOrder) {
+      return res.status(404).json({ success: false, error: 'Order not found in this laboratory' });
+    }
 
     const order = await prisma.testOrder.update({
-      where: { orderNumber },
+      where: { id: existingOrder.id },
       data: {
         status: 'COMPLETED',
         report: {
@@ -512,10 +594,35 @@ app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireRole(['PAT
 });
 
 // -------------------------------------------------------------
-// 8. DANGER ZONE: CLEAN ALL TEST DATA (Strictly Protected with Admin Key)
+// 8. DANGER ZONE: CLEAN ALL TEST DATA (Zero-Trust Admin Password Re-Auth)
 // -------------------------------------------------------------
-app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requireMasterAdminKey, async (req: AuthenticatedRequest, res: Response) => {
+app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
+    const adminPassword = req.body?.adminPassword;
+    if (!adminPassword || typeof adminPassword !== 'string') {
+      return res.status(400).json({
+        success: false,
+        error: 'Security Re-Authentication Required: Provide your Administrator password to confirm database wipe.'
+      });
+    }
+
+    const adminUser = await prisma.user.findUnique({ where: { id: req.user!.id } });
+    if (!adminUser || !verifyPassword(adminPassword, adminUser.passwordHash)) {
+      employeeMetaService.recordAudit({
+        userId: req.user!.id,
+        employeeName: req.user!.name,
+        email: req.user!.email,
+        role: req.user!.role,
+        action: 'LOGIN_FAILED',
+        details: 'Rejected Database Wipe due to incorrect Admin re-authentication password',
+        ipAddress: getSafeClientIp(req)
+      });
+      return res.status(403).json({
+        success: false,
+        error: 'SECURITY REJECT: Incorrect Administrator password. Database wipe aborted.'
+      });
+    }
+
     await prisma.report.deleteMany({});
     await prisma.testResult.deleteMany({});
     await prisma.sample.deleteMany({});
@@ -526,10 +633,19 @@ app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requir
     inventoryService.resetInventory();
     orderMetaService.resetAll();
 
-    console.log('🧹 [AUDIT] Cloud DB, Inventory & Metadata successfully emptied by Authorized Administrator!');
+    employeeMetaService.recordAudit({
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'STATUS_CHANGED',
+      details: 'Executed full test database & inventory reset after password verification',
+      ipAddress: getSafeClientIp(req)
+    });
+
     res.json({
       success: true,
-      message: 'All test data deleted and inventory reset to default under verified admin session!'
+      message: 'All test data deleted and inventory reset under password-verified Administrator session.'
     });
   } catch (error) {
     console.error('Error cleaning database:', error);
@@ -588,7 +704,10 @@ app.post('/api/doctors', requireActiveAuth, requireRole(['LAB_ADMIN', 'RECEPTION
 
     const cleanDegree = sanitizeString(degree, 80) || 'MBBS';
     const cleanHospital = sanitizeString(hospital, 120) || 'Clinic';
-    const cleanPhone = sanitizeString(phone, 20) || '—';
+    const cleanPhone = sanitizeString(phone, 20);
+    if (cleanPhone && cleanPhone !== '—' && !validatePhone(cleanPhone)) {
+      return res.status(400).json({ success: false, error: 'Invalid doctor phone number (10-13 digits required)' });
+    }
     const cleanCommission = sanitizeNumber(commissionPct, 0, 100, 15);
 
     const tenant = await getOrCreateDefaultTenant();
@@ -659,9 +778,7 @@ app.post('/api/inventory/refill', requireActiveAuth, requireRole(['TECHNICIAN', 
 const VALID_EMPLOYEE_ROLES = ['PATHOLOGIST', 'TECHNICIAN', 'RECEPTIONIST', 'PHLEBOTOMIST', 'LAB_ADMIN'];
 
 function getClientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.length > 0) return fwd.split(',')[0].trim();
-  return req.ip || req.socket.remoteAddress || 'unknown';
+  return getSafeClientIp(req);
 }
 
 async function listEmployeesHandler(req: AuthenticatedRequest, res: Response) {
@@ -728,17 +845,18 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       });
     }
 
-    // Security check: Only an authenticated Admin can provision LAB_ADMIN accounts
-    const isCallerAdmin = req.user && (req.user.role === 'LAB_ADMIN' || req.user.role === 'SUPER_ADMIN');
+    const isCallerAdmin = Boolean(req.user && (req.user.role === 'LAB_ADMIN' || req.user.role === 'SUPER_ADMIN'));
     if (cleanRole === 'LAB_ADMIN' && !isCallerAdmin) {
       return res.status(403).json({
         success: false,
-        error: 'Security Policy: Only an authenticated Lab Administrator can create Admin accounts.'
+        error: 'Security Policy: Only an authenticated Lab Administrator can provision Admin accounts.'
       });
     }
 
-    if (typeof password !== 'string' || password.length < 4) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 4 characters long' });
+    // Strict password complexity enforcement
+    const pwdCheck = validatePasswordComplexity(password);
+    if (!pwdCheck.valid) {
+      return res.status(400).json({ success: false, error: pwdCheck.error });
     }
 
     const tenant = await getOrCreateDefaultTenant();
@@ -752,6 +870,10 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       return res.status(409).json({ success: false, error: 'An employee account with this email already exists' });
     }
 
+    // SECURITY DEFENSE: Public self-registration requires Admin verification (isActive: false)
+    // before accessing patient medical records (PHI). Only authenticated Admins activate immediately.
+    const shouldActivateImmediately = isCallerAdmin;
+
     const newUser = await prisma.user.create({
       data: {
         tenantId: tenant.id,
@@ -760,12 +882,12 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
         passwordHash: hashPassword(password),
         role: cleanRole as any,
         signatureUrl: cleanSignature,
-        isActive: true
+        isActive: shouldActivateImmediately
       }
     });
 
     const hrUpdates: Record<string, any> = {};
-    if (phone) hrUpdates.phone = sanitizeString(phone, 25);
+    if (phone && validatePhone(phone)) hrUpdates.phone = sanitizeString(phone, 25);
     if (department) hrUpdates.department = sanitizeString(department, 100);
     if (designation || title) hrUpdates.designation = sanitizeString(designation || title, 120);
     if (shift) hrUpdates.shift = sanitizeString(shift, 80);
@@ -782,12 +904,28 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       employeeName: newUser.name,
       email: newUser.email,
       role: newUser.role,
-      action: 'ACCOUNT_CREATED',
-      details: isCallerAdmin
-        ? `Employee account created by Admin (${req.user?.name}) as ${newUser.role}`
-        : `Self-registered employee account as ${newUser.role}`,
+      action: shouldActivateImmediately ? 'ACCOUNT_CREATED' : 'ACCOUNT_PENDING',
+      details: shouldActivateImmediately
+        ? `Employee account created & activated by Admin (${req.user?.name}) as ${newUser.role}`
+        : `Public registration submitted as ${newUser.role} — awaiting Lab Administrator approval`,
       ipAddress: getClientIp(req)
     });
+
+    if (!shouldActivateImmediately) {
+      return res.status(201).json({
+        success: true,
+        pendingApproval: true,
+        message: 'Registration submitted! For patient data security, a Lab Administrator must approve and activate your account before you can sign in.',
+        user: {
+          id: newUser.id,
+          name: newUser.name,
+          email: newUser.email,
+          role: newUser.role,
+          isActive: false,
+          empCode: employeeMetaService.getOrCreateProfile(newUser).empCode
+        }
+      });
+    }
 
     const token = createAuthToken({
       id: newUser.id,
@@ -798,7 +936,8 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
 
     res.status(201).json({
       success: true,
-      message: `${cleanRole} employee account registered successfully`,
+      pendingApproval: false,
+      message: `${cleanRole} employee account registered & activated successfully`,
       token,
       user: formatEmployeeResponse(newUser)
     });
@@ -834,7 +973,24 @@ app.get('/api/auth/me', requireActiveAuth, async (req: AuthenticatedRequest, res
   }
 });
 
-// Strict Employee Authentication Login (Requires valid Email + Password + Active status)
+// Server-side Session Token Revocation on Logout
+app.post('/api/auth/logout', requireActiveAuth, (req: AuthenticatedRequest, res: Response) => {
+  if (req.user) {
+    revokeAuthToken(req.user);
+    employeeMetaService.recordAudit({
+      userId: req.user.id,
+      employeeName: req.user.name,
+      email: req.user.email,
+      role: req.user.role,
+      action: 'LOGOUT',
+      details: 'Session token cryptographically revoked on employee logout',
+      ipAddress: getClientIp(req)
+    });
+  }
+  res.json({ success: true, message: 'Logged out and session token invalidated.' });
+});
+
+// Strict Employee Authentication Login (PBKDF2 + Account Lockout + Active Check)
 app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response) => {
   const clientIp = getClientIp(req);
   try {
@@ -845,6 +1001,16 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
       return res.status(400).json({
         success: false,
         error: 'Both employee email and password are required for authentication'
+      });
+    }
+
+    // Check per-account brute-force lockout BEFORE querying passwords
+    const lock = checkAccountLockout(cleanEmail);
+    if (lock.locked) {
+      return res.status(429).json({
+        success: false,
+        error: `Account temporarily locked due to too many failed attempts. Try again in ${Math.ceil(lock.retryAfterSec / 60)} minute(s).`,
+        retryAfter: `${lock.retryAfterSec}s`
       });
     }
 
@@ -859,6 +1025,7 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
     });
 
     if (!user) {
+      recordAccountLoginFailure(cleanEmail);
       employeeMetaService.recordAudit({
         employeeName: 'Unknown User',
         email: cleanEmail,
@@ -876,29 +1043,38 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
         email: user.email,
         role: user.role,
         action: 'LOGIN_FAILED',
-        details: 'Blocked login attempt on deactivated/suspended employee account',
+        details: 'Blocked login attempt on pending/deactivated employee account',
         ipAddress: clientIp
       });
       return res.status(403).json({
         success: false,
-        error: 'Your employee account has been deactivated/suspended by Administrator.'
+        error: 'Your employee account is deactivated or pending Lab Administrator approval.'
       });
     }
 
     if (!verifyPassword(password, user.passwordHash)) {
+      const failStatus = recordAccountLoginFailure(cleanEmail);
       employeeMetaService.recordAudit({
         userId: user.id,
         employeeName: user.name,
         email: user.email,
         role: user.role,
-        action: 'LOGIN_FAILED',
-        details: 'Incorrect employee password entered',
+        action: failStatus.lockedNow ? 'ACCOUNT_LOCKED' : 'LOGIN_FAILED',
+        details: failStatus.lockedNow
+          ? 'Account automatically locked for 15 minutes after 5 consecutive failed passwords'
+          : `Incorrect employee password entered (${failStatus.remainingAttempts} attempt(s) left before lockout)`,
         ipAddress: clientIp
       });
-      return res.status(401).json({ success: false, error: 'Invalid employee email or password' });
+      return res.status(failStatus.lockedNow ? 429 : 401).json({
+        success: false,
+        error: failStatus.lockedNow
+          ? 'Account locked for 15 minutes due to 5 failed login attempts.'
+          : 'Invalid employee email or password'
+      });
     }
 
-    // Update last login HR metadata & log success audit
+    clearAccountLockout(cleanEmail);
+
     employeeMetaService.upsertProfile(user, {
       lastLoginAt: new Date().toISOString(),
       lastLoginIp: clientIp
@@ -1005,6 +1181,14 @@ app.put('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPE
     employeeMetaService.upsertProfile(updatedUser, hrUpdates);
 
     const statusChanged = typeof isActive === 'boolean' && isActive !== existing.isActive;
+    const roleChanged = Boolean(updateData.role && updateData.role !== existing.role);
+    if ((statusChanged && !updatedUser.isActive) || roleChanged) {
+      employeeMetaService.revokeUserTokensBefore(id);
+    }
+    if (statusChanged && updatedUser.isActive) {
+      clearAccountLockout(updatedUser.email);
+    }
+
     employeeMetaService.recordAudit({
       userId: updatedUser.id,
       employeeName: updatedUser.name,
@@ -1066,8 +1250,9 @@ app.put('/api/employees/:id/reset-password', requireActiveAuth, async (req: Auth
       return res.status(403).json({ success: false, error: 'Only Lab Admin can reset another employee password' });
     }
 
-    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 4) {
-      return res.status(400).json({ success: false, error: 'New password must be at least 4 characters long' });
+    const pwdCheck = validatePasswordComplexity(newPassword);
+    if (!pwdCheck.valid) {
+      return res.status(400).json({ success: false, error: pwdCheck.error });
     }
 
     const target = await prisma.user.findUnique({ where: { id } });
@@ -1085,6 +1270,10 @@ app.put('/api/employees/:id/reset-password', requireActiveAuth, async (req: Auth
       where: { id },
       data: { passwordHash: hashPassword(newPassword) }
     });
+
+    // Invalidate all previously issued session tokens & clear brute-force lockout
+    employeeMetaService.revokeUserTokensBefore(id);
+    clearAccountLockout(target.email);
 
     employeeMetaService.recordAudit({
       userId: target.id,
