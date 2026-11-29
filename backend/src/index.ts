@@ -39,7 +39,7 @@ const PORT = process.env.PORT || 5000;
 // 1. GLOBAL SECURITY & MIDDLEWARES
 // -------------------------------------------------------------
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY === 'true') {
+if (process.env.TRUST_PROXY === 'true' || process.env.RENDER === 'true' || process.env.NODE_ENV === 'production') {
   app.set('trust proxy', 1);
 }
 
@@ -204,6 +204,14 @@ async function getOrCreateDefaultStaffUsers(tenantId: string) {
 // -------------------------------------------------------------
 // 3. HEALTH & SECURITY STATUS ROUTE
 // -------------------------------------------------------------
+app.get('/', (req: Request, res: Response) => {
+  res.json({
+    status: 'ONLINE',
+    service: 'City Care Pathology — PLMS SaaS API',
+    healthEndpoint: '/api/health'
+  });
+});
+
 app.get('/api/health', (req: Request, res: Response) => {
   res.json({
     status: 'ONLINE',

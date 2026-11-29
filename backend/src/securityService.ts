@@ -122,14 +122,20 @@ const LAN_ORIGIN_REGEX = /^http:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{
 export const corsOptions = {
   origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
     if (!origin) return callback(null, true);
+    const configuredOrigins = (process.env.FRONTEND_URL || '')
+      .split(',')
+      .map((u) => u.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    const cleanOrigin = origin.replace(/\/+$/, '');
+
     if (
-      ALLOWED_ORIGINS.includes(origin) ||
-      LAN_ORIGIN_REGEX.test(origin) ||
-      origin.endsWith('.vercel.app') ||
-      origin.endsWith('.netlify.app') ||
-      origin.endsWith('.onrender.com') ||
-      origin.endsWith('.koyeb.app') ||
-      (process.env.FRONTEND_URL && origin === process.env.FRONTEND_URL)
+      ALLOWED_ORIGINS.includes(cleanOrigin) ||
+      LAN_ORIGIN_REGEX.test(cleanOrigin) ||
+      cleanOrigin.endsWith('.vercel.app') ||
+      cleanOrigin.endsWith('.netlify.app') ||
+      cleanOrigin.endsWith('.onrender.com') ||
+      cleanOrigin.endsWith('.koyeb.app') ||
+      configuredOrigins.includes(cleanOrigin)
     ) {
       return callback(null, true);
     }
