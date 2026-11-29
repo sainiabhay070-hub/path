@@ -104,26 +104,14 @@ interface NewPatientModalProps {
   onPatientRegistered: (patientData: any) => void;
 }
 
-const INITIAL_DOCTORS = [
-  { id: 'doc-1', fullName: 'Self / Walk-in', degree: 'N/A', commissionPct: 0 },
-  { id: 'doc-2', fullName: 'Dr. A. K. Sharma', degree: 'MD (Internal Medicine)', commissionPct: 15 },
-  { id: 'doc-3', fullName: 'Dr. Priya Patel', degree: 'MBBS, DGO (Gynecologist)', commissionPct: 10 },
-  { id: 'doc-4', fullName: 'Dr. Vikram Malhotra', degree: 'MS (General Surgery)', commissionPct: 12 },
-  { id: 'doc-5', fullName: 'Dr. Harit Bansal', degree: 'MBBS, MD (General Physician)', commissionPct: 15 },
-  { id: 'doc-6', fullName: 'Dr. Sanjay Gupta', degree: 'MD, DM (Cardiologist)', commissionPct: 15 },
-  { id: 'doc-7', fullName: 'Dr. Neha Agarwal', degree: 'MD (Pediatrician)', commissionPct: 10 },
-  { id: 'doc-8', fullName: 'Dr. R. K. Verma', degree: 'MS (Orthopedics)', commissionPct: 12 },
-  { id: 'doc-9', fullName: 'Dr. Sunita Deshmukh', degree: 'MD (Diabetologist)', commissionPct: 15 },
-  { id: 'doc-10', fullName: 'Dr. Manish Tiwari', degree: 'MD (Pulmonologist)', commissionPct: 12 }
-];
-
 export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }: NewPatientModalProps) {
   const [fullName, setFullName] = useState('');
   const [age, setAge] = useState('');
   const [gender, setGender] = useState('MALE');
   const [phone, setPhone] = useState('');
   const [doctor, setDoctor] = useState('Self / Walk-in');
-  const [doctorList, setDoctorList] = useState<any[]>(INITIAL_DOCTORS);
+  const [doctorList, setDoctorList] = useState<any[]>([]);
+  const [doctorsError, setDoctorsError] = useState('');
   const [selectedTests, setSelectedTests] = useState<TestOption[]>([]);
   const [discount, setDiscount] = useState<number>(0);
   const [showBarcodePreview, setShowBarcodePreview] = useState(false);
@@ -145,6 +133,7 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
     setShowBarcodePreview(false);
     setNewOrderData(null);
     setSearchQuery('');
+    setDoctorsError('');
   };
 
   const handleCloseModal = () => {
@@ -154,13 +143,17 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
 
   useEffect(() => {
     if (isOpen) {
+      setDoctorsError('');
       axios.get(`${API_BASE_URL}/api/doctors`)
         .then(res => {
-          if (res.data && res.data.length > 0) {
+          if (Array.isArray(res.data)) {
             setDoctorList(res.data);
           }
         })
-        .catch(e => console.log('Doctor fetch note:', e));
+        .catch(e => {
+          console.error('Doctor fetch error:', e);
+          setDoctorsError('Could not load referring doctors list from Cloud Database.');
+        });
     } else {
       resetForm();
     }
@@ -191,15 +184,15 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
   if (!isOpen) return null;
 
   const toggleTest = (test: TestOption) => {
-    if (selectedTests.some(t => t.id === test.id)) {
-      setSelectedTests(selectedTests.filter(t => t.id !== test.id));
-    } else {
-      setSelectedTests([...selectedTests, test]);
-    }
+    setSelectedTests(prev =>
+      prev.some(t => t.id === test.id)
+        ? prev.filter(t => t.id !== test.id)
+        : [...prev, test]
+    );
   };
 
   const removeSelectedTest = (testId: string) => {
-    setSelectedTests(selectedTests.filter(t => t.id !== testId));
+    setSelectedTests(prev => prev.filter(t => t.id !== testId));
   };
 
   const subtotal = selectedTests.reduce((sum, t) => sum + t.price, 0);
@@ -207,6 +200,7 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     if (!fullName || !phone || selectedTests.length === 0) {
       alert('Please fill Patient Name, Phone and select at least one Test!');
       return;
@@ -328,6 +322,11 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
               {/* Referring Doctor Dropdown */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Referring Doctor / Consultant</label>
+                {doctorsError && (
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded mb-1.5">
+                    {doctorsError} Using Walk-in default until connection is restored.
+                  </p>
+                )}
                 <select 
                   value={doctor} 
                   onChange={(e) => setDoctor(e.target.value)}

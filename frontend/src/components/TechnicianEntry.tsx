@@ -31,7 +31,7 @@ interface Parameter {
 interface TechnicianEntryProps {
   order: any;
   onBack: () => void;
-  onSubmitResults: (orderId: string, results: any[], notes?: string) => void;
+  onSubmitResults: (orderId: string, results: any[], notes?: string) => Promise<void> | void;
 }
 
 export default function TechnicianEntry({ order, onBack, onSubmitResults }: TechnicianEntryProps) {
@@ -145,11 +145,25 @@ export default function TechnicianEntry({ order, onBack, onSubmitResults }: Tech
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmitResults(order.id, parameters, technicianNotes);
-    alert('Results submitted successfully! Sent to Pathologist Queue for Verification.');
-    onBack();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setSubmitError('');
+    try {
+      await onSubmitResults(order.id, parameters, technicianNotes);
+      alert('Results saved permanently to Cloud Database! Sent to Pathologist Queue for Verification.');
+      onBack();
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || 'Failed to save results to Cloud Database. Please check connection and retry.';
+      setSubmitError(msg);
+      alert(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -174,7 +188,7 @@ export default function TechnicianEntry({ order, onBack, onSubmitResults }: Tech
           </div>
         </div>
 
-        <div className="flex items-center space-x-2 w-full sm:w-auto justify-end">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
           <button 
             type="button"
             onClick={handleAutoFillNormal}
@@ -270,7 +284,7 @@ export default function TechnicianEntry({ order, onBack, onSubmitResults }: Tech
         {/* AI CLINICAL INSIGHTS & REMARKS SECTION */}
         <div className="p-5 bg-slate-50/80 border-t border-slate-200 space-y-4">
           
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center space-x-2">
               <BrainCircuit className="h-4 w-4 text-purple-600" />
               <span className="text-xs font-bold text-slate-800 uppercase tracking-wide">
@@ -316,20 +330,29 @@ export default function TechnicianEntry({ order, onBack, onSubmitResults }: Tech
             />
           </div>
 
-          <div className="flex justify-end space-x-3 pt-2">
+          {submitError && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3.5 py-2.5 rounded-lg text-xs font-medium">
+              {submitError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-3 pt-2">
             <button 
               type="button" 
               onClick={onBack}
-              className="px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-lg transition"
+              disabled={isSubmitting}
+              className="px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-lg transition cursor-pointer"
             >
               Cancel
             </button>
             <button 
               type="submit"
-              className="px-6 py-2.5 bg-purple-600 text-white rounded-lg text-sm font-semibold hover:bg-purple-700 shadow-md shadow-purple-500/20 transition flex items-center space-x-2 cursor-pointer"
+              disabled={isSubmitting}
+              className="px-6 py-2.5 bg-purple-600 text-white rounded-lg text-sm font-semibold hover:bg-purple-700 disabled:opacity-60 shadow-md shadow-purple-500/20 transition flex items-center space-x-2 cursor-pointer"
             >
-              <span>Submit to Pathologist</span>
-              <ArrowRight className="h-4 w-4" />
+              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>{isSubmitting ? 'Saving to Database...' : 'Submit to Pathologist'}</span>
+              {!isSubmitting && <ArrowRight className="h-4 w-4" />}
             </button>
           </div>
 

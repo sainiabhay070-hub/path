@@ -2,13 +2,13 @@ import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { prisma } from './db';
 
 // -------------------------------------------------------------
 // 1. CRYPTOGRAPHIC RUNTIME SECRET MANAGEMENT (Zero Hardcoded Keys)
 // -------------------------------------------------------------
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const SECRETS_FILE = path.join(DATA_DIR, '.server_secrets.json');
-const REVOKED_FILE = path.join(DATA_DIR, '.revoked_tokens.json');
 
 function loadOrGenerateJwtSecret(): string {
   const envSecret = process.env.JWT_SECRET;
@@ -353,40 +353,32 @@ export interface TokenPayload {
   exp: number;
 }
 
-// Persistent token revocation map (jti -> expUnixSec)
+// Persistent token revocation map (jti -> expUnixSec, synced to Neon Cloud PostgreSQL)
 const revokedTokens = new Map<string, number>();
 
-function loadRevokedTokens() {
-  try {
-    if (fs.existsSync(REVOKED_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(REVOKED_FILE, 'utf8'));
-      const now = Math.floor(Date.now() / 1000);
-      for (const [jti, exp] of Object.entries(parsed)) {
-        if (typeof exp === 'number' && exp > now) {
-          revokedTokens.set(jti, exp);
-        }
-      }
-    }
-  } catch {}
-}
-
-function saveRevokedTokens() {
+export async function initSecurityRevocationCache() {
   try {
     const now = Math.floor(Date.now() / 1000);
-    for (const [jti, exp] of revokedTokens.entries()) {
-      if (exp <= now) revokedTokens.delete(jti);
+    await prisma.revokedTokenRecord.deleteMany({ where: { expiresAt: { lte: now } } });
+    const rows = await prisma.revokedTokenRecord.findMany();
+    for (const r of rows) {
+      revokedTokens.set(r.jti, r.expiresAt);
     }
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(REVOKED_FILE, JSON.stringify(Object.fromEntries(revokedTokens.entries())), 'utf8');
-  } catch {}
+  } catch (e) {
+    console.log('Revocation cache init note:', e);
+  }
 }
 
-loadRevokedTokens();
-
-export function revokeAuthToken(payload: TokenPayload) {
+export async function revokeAuthToken(payload: TokenPayload) {
   if (payload?.jti && payload?.exp) {
     revokedTokens.set(payload.jti, payload.exp);
-    saveRevokedTokens();
+    try {
+      await prisma.revokedTokenRecord.upsert({
+        where: { jti: payload.jti },
+        create: { jti: payload.jti, expiresAt: payload.exp },
+        update: { expiresAt: payload.exp }
+      });
+    } catch {}
   }
 }
 

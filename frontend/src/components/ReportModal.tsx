@@ -7,12 +7,26 @@ interface ReportModalProps {
   isOpen: boolean;
   onClose: () => void;
   order: any;
+  labSettings?: {
+    labName?: string;
+    licenseNo?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+  };
 }
 
-export default function ReportModal({ isOpen, onClose, order }: ReportModalProps) {
+export default function ReportModal({ isOpen, onClose, order, labSettings }: ReportModalProps) {
   const printRef = useRef<HTMLDivElement>(null);
 
   if (!isOpen || !order) return null;
+
+  const labName = labSettings?.labName || 'City Care Pathology & Diagnostics';
+  const labLicense = labSettings?.licenseNo || 'NABL-2026-908';
+  const labPhone = labSettings?.phone || '9876543210';
+  const labEmail = labSettings?.email || 'central@citypathlab.com';
+  const labAddress = labSettings?.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001';
+  const pathologistName = order.approvedByName || 'Chief Consultant Pathologist';
 
   const isApproved = order.status === 'APPROVED' || order.status === 'COMPLETED';
   const deptInfo = getDepartmentForTest(order.tests || '');
@@ -57,6 +71,12 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
       return;
     }
 
+    const safeLabName = escapeHtml(labName);
+    const safeLabLicense = escapeHtml(labLicense);
+    const safeLabPhone = escapeHtml(labPhone);
+    const safeLabEmail = escapeHtml(labEmail);
+    const safeLabAddress = escapeHtml(labAddress);
+    const safePathologist = escapeHtml(pathologistName);
     const safeId = escapeHtml(order.id);
     const safePatient = escapeHtml(order.patient);
     const safeUhid = escapeHtml(order.uhid || 'UHID-PENDING');
@@ -108,13 +128,13 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
         <body>
           <div class="header-bar">
             <div>
-              <h1 class="lab-title">City Care Pathology & Diagnostics</h1>
+              <h1 class="lab-title">${safeLabName}</h1>
               <p class="lab-sub">ISO 15189:2022 & NABL Accredited Medical Laboratory</p>
-              <p class="lab-contact">Plot 14, Health City Complex, Medical Enclave, Central Delhi - 110001 | Phone: +91 11 2345 6789</p>
+              <p class="lab-contact">${safeLabAddress} | Phone: ${safeLabPhone} | Email: ${safeLabEmail}</p>
             </div>
             <div style="text-align: right;">
               <div style="border: 1px solid #cbd5e1; padding: 4px 6px; border-radius: 4px; font-size: 9px;">
-                <strong>NABL Certificate</strong><br/>MC-4592/2026
+                <strong>NABL Certificate</strong><br/>${safeLabLicense}
               </div>
             </div>
           </div>
@@ -181,9 +201,9 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
             <div style="text-align: right;">
               ${isApproved ? `
                 <div class="stamp">✓ DIGITALLY SIGNED & VERIFIED</div>
-                <div style="font-weight: bold; font-size: 11px;">Dr. Rajesh Pathak</div>
-                <div style="font-size: 9px; color: #64748b;">M.D. (Pathology), DNB (Reg: MCI-2012-48902)</div>
-                <div style="font-size: 9px; color: #64748b;">Chief Consultant Pathologist</div>
+                <div style="font-weight: bold; font-size: 11px;">${safePathologist}</div>
+                <div style="font-size: 9px; color: #64748b;">M.D. (Pathology), Verified Medical Signatory</div>
+                <div style="font-size: 9px; color: #64748b;">Authorized Pathologist</div>
               ` : `
                 <div style="color: #ef4444; font-weight: bold; font-size: 10px;">⚠ PROVISIONAL REPORT - PENDING APPROVAL</div>
               `}
@@ -204,6 +224,10 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
 
   // 💾 Method 2: Direct File Download (XSS-Sanitized + Strict CSP)
   const handleDownloadDirectFile = () => {
+    const safeLabName = escapeHtml(labName);
+    const safeLabPhone = escapeHtml(labPhone);
+    const safeLabAddress = escapeHtml(labAddress);
+    const safePathologist = escapeHtml(pathologistName);
     const safeId = escapeHtml(order.id);
     const safePatient = escapeHtml(order.patient);
     const safeUhid = escapeHtml(order.uhid || 'UHID-PENDING');
@@ -230,9 +254,9 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
         </head>
         <body>
           <div class="header">
-            <h1 style="margin:0; text-transform:uppercase; font-size:20px;">City Care Pathology & Diagnostics</h1>
+            <h1 style="margin:0; text-transform:uppercase; font-size:20px;">${safeLabName}</h1>
             <p style="margin:3px 0; color:#2563eb; font-weight:bold; font-size:11px;">ISO 15189:2022 & NABL Accredited Laboratory</p>
-            <p style="margin:0; font-size:10px; color:#64748b;">Plot 14, Health City Complex, Central Delhi | Phone: +91 11 2345 6789</p>
+            <p style="margin:0; font-size:10px; color:#64748b;">${safeLabAddress} | Phone: ${safeLabPhone}</p>
           </div>
           <div class="box">
             <strong>Patient:</strong> ${safePatient} | <strong>UHID:</strong> ${safeUhid} | <strong>Order ID:</strong> ${safeId} | <strong>Barcode:</strong> ${safeBarcode}
@@ -262,8 +286,8 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
           </table>
           <div class="sign">
             ${isApproved ? `
-              <p style="margin:0; font-weight:bold; font-size:12px;">Dr. Rajesh Pathak</p>
-              <p style="margin:0; font-size:10px; color:#64748b;">M.D. (Pathology) | Chief Consultant Pathologist</p>
+              <p style="margin:0; font-weight:bold; font-size:12px;">${safePathologist}</p>
+              <p style="margin:0; font-size:10px; color:#64748b;">M.D. (Pathology) | Authorized Medical Signatory</p>
               <p style="margin:3px 0; color:#059669; font-weight:bold; font-size:10px;">✓ DIGITALLY SIGNED & VERIFIED</p>
             ` : `
               <p style="margin:0; font-weight:bold; font-size:11px; color:#ef4444;">⚠ PROVISIONAL DRAFT - PENDING APPROVAL</p>
@@ -296,7 +320,7 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
       <div className="bg-slate-900 rounded-2xl shadow-2xl max-w-3xl w-full h-[92vh] flex flex-col overflow-hidden border border-slate-700">
         
         {/* 1. STICKY TOP TOOLBAR (ALWAYS VISIBLE AT TOP) */}
-        <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
+        <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 shrink-0">
           <div className="flex items-center space-x-2">
             <span className="font-bold text-xs sm:text-sm">Medical Report Viewer</span>
             <span className={`px-2 py-0.5 text-[10px] rounded-full font-bold ${
@@ -352,24 +376,24 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
 
             {/* A. LABORATORY LETTERHEAD */}
             <div className="border-b-2 border-slate-900 pb-3 mb-4">
-              <div className="flex justify-between items-start">
-                <div>
-                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight uppercase">
-                    City Care Pathology & Diagnostics
+              <div className="flex flex-wrap justify-between items-start gap-3">
+                <div className="min-w-0">
+                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight uppercase break-words">
+                    {labName}
                   </h1>
                   <p className="text-[10px] sm:text-xs font-semibold text-blue-600 mt-0.5">
                     ISO 15189:2022 & NABL Accredited Medical Laboratory
                   </p>
-                  <p className="text-[9px] sm:text-[10px] text-slate-500 mt-0.5 max-w-sm">
-                    Plot 14, Health City Complex, Medical Enclave, Central Delhi - 110001
-                    <br />Phone: +91 11 2345 6789 | Email: reports@citypathlab.com
+                  <p className="text-[9px] sm:text-[10px] text-slate-500 mt-0.5 max-w-sm break-words">
+                    {labAddress}
+                    <br />Phone: {labPhone} | Email: {labEmail}
                   </p>
                 </div>
 
-                <div className="text-right">
+                <div className="text-right shrink-0">
                   <div className="inline-block border border-slate-300 rounded p-1.5 bg-slate-50 text-center">
                     <span className="block text-[8px] font-bold uppercase text-slate-500">NABL Certificate</span>
-                    <span className="font-mono text-[10px] font-bold text-slate-800">MC-4592/2026</span>
+                    <span className="font-mono text-[10px] font-bold text-slate-800">{labLicense}</span>
                   </div>
                 </div>
               </div>
@@ -414,13 +438,14 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
             </div>
 
             {/* C. TEST TITLE */}
-            <div className="bg-slate-900 text-white px-3 py-1.5 rounded font-bold text-[10px] sm:text-xs uppercase tracking-wider mb-3 flex justify-between items-center">
-              <span>{deptInfo.department} — {order.tests || 'COMPLETE BLOOD COUNT (CBC)'}</span>
-              <span className="text-[9px] text-slate-300 font-normal">{deptInfo.method}</span>
+            <div className="bg-slate-900 text-white px-3 py-1.5 rounded font-bold text-[10px] sm:text-xs uppercase tracking-wider mb-3 flex flex-wrap justify-between items-center gap-2">
+              <span className="break-words">{deptInfo.department} — {order.tests || 'COMPLETE BLOOD COUNT (CBC)'}</span>
+              <span className="text-[9px] text-slate-300 font-normal shrink-0">{deptInfo.method}</span>
             </div>
 
             {/* D. PARAMETERS TABLE */}
-            <table className="w-full text-left text-[11px] mb-4">
+            <div className="overflow-x-auto mb-4">
+            <table className="w-full min-w-[480px] text-left text-[11px]">
               <thead className="border-b-2 border-slate-300 text-[9px] uppercase font-bold text-slate-500">
                 <tr>
                   <th className="py-1.5">Test Parameter</th>
@@ -468,6 +493,7 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
                 )}
               </tbody>
             </table>
+            </div>
 
             {/* E. CLINICAL NOTE */}
             <div className="border border-slate-200 rounded p-2.5 bg-slate-50 text-[10px] mb-4">
@@ -495,9 +521,9 @@ export default function ReportModal({ isOpen, onClose, order }: ReportModalProps
                     <div className="inline-block border border-emerald-600 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 text-[9px] font-bold">
                       ✓ DIGITALLY SIGNED & VERIFIED
                     </div>
-                    <h4 className="font-bold text-xs text-slate-900">Dr. Rajesh Pathak</h4>
-                    <p className="text-[9px] text-slate-500">M.D. (Pathology), DNB (Reg: MCI-2012-48902)</p>
-                    <p className="text-[9px] text-slate-400 font-semibold">Chief Consultant Pathologist</p>
+                    <h4 className="font-bold text-xs text-slate-900">{pathologistName}</h4>
+                    <p className="text-[9px] text-slate-500">M.D. (Pathology), Verified Medical Signatory</p>
+                    <p className="text-[9px] text-slate-400 font-semibold">Authorized Pathologist</p>
                   </div>
                 ) : (
                   <div className="space-y-0.5 opacity-60">

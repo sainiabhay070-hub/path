@@ -1,11 +1,13 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+import { prisma } from './db';
 
 export interface InventoryItem {
   id: string;
   name: string;
   code: string;
-  category: 'Vials' | 'Reagents' | 'Consumables';
+  category: 'Vials' | 'Reagents' | 'Consumables' | string;
   currentStock: number;
   initialStock: number;
   unit: string;
@@ -18,7 +20,7 @@ export interface InventoryLog {
   id: string;
   orderNumber: string;
   patientName: string;
-  action: 'AUTO_DEDUCT' | 'MANUAL_REFILL';
+  action: 'AUTO_DEDUCT' | 'MANUAL_REFILL' | string;
   details: string;
   timestamp: string;
 }
@@ -28,7 +30,7 @@ export interface InventoryState {
   logs: InventoryLog[];
 }
 
-const DATA_FILE = path.join(__dirname, '../data/inventory.json');
+const LEGACY_DATA_FILE = path.join(__dirname, '../data/inventory.json');
 
 const INITIAL_ITEMS: InventoryItem[] = [
   {
@@ -41,7 +43,7 @@ const INITIAL_ITEMS: InventoryItem[] = [
     unit: 'vials',
     reorderLevel: 25,
     costPerUnit: 6.5,
-    lastUpdated: new Date().toLocaleTimeString()
+    lastUpdated: 'Initial Stock'
   },
   {
     id: 'inv-2',
@@ -53,7 +55,7 @@ const INITIAL_ITEMS: InventoryItem[] = [
     unit: 'vials',
     reorderLevel: 20,
     costPerUnit: 8.0,
-    lastUpdated: new Date().toLocaleTimeString()
+    lastUpdated: 'Initial Stock'
   },
   {
     id: 'inv-3',
@@ -65,7 +67,7 @@ const INITIAL_ITEMS: InventoryItem[] = [
     unit: 'vials',
     reorderLevel: 15,
     costPerUnit: 5.0,
-    lastUpdated: new Date().toLocaleTimeString()
+    lastUpdated: 'Initial Stock'
   },
   {
     id: 'inv-4',
@@ -77,7 +79,7 @@ const INITIAL_ITEMS: InventoryItem[] = [
     unit: 'tests',
     reorderLevel: 40,
     costPerUnit: 22.0,
-    lastUpdated: new Date().toLocaleTimeString()
+    lastUpdated: 'Initial Stock'
   },
   {
     id: 'inv-5',
@@ -89,7 +91,7 @@ const INITIAL_ITEMS: InventoryItem[] = [
     unit: 'tests',
     reorderLevel: 35,
     costPerUnit: 30.0,
-    lastUpdated: new Date().toLocaleTimeString()
+    lastUpdated: 'Initial Stock'
   },
   {
     id: 'inv-6',
@@ -98,180 +100,187 @@ const INITIAL_ITEMS: InventoryItem[] = [
     category: 'Reagents',
     currentStock: 65,
     initialStock: 80,
-    unit: 'cartridges',
+    unit: 'tests',
     reorderLevel: 15,
-    costPerUnit: 55.0,
-    lastUpdated: new Date().toLocaleTimeString()
+    costPerUnit: 45.0,
+    lastUpdated: 'Initial Stock'
+  },
+  {
+    id: 'inv-7',
+    name: 'Sterile Urine & Stool Collection Containers',
+    code: 'CON-URINE',
+    category: 'Consumables',
+    currentStock: 140,
+    initialStock: 150,
+    unit: 'cups',
+    reorderLevel: 30,
+    costPerUnit: 4.5,
+    lastUpdated: 'Initial Stock'
+  },
+  {
+    id: 'inv-8',
+    name: 'Rapid Serology Immunoassay Cassettes (Dengue/Malaria/HIV)',
+    code: 'KIT-SERO',
+    category: 'Reagents',
+    currentStock: 42,
+    initialStock: 50,
+    unit: 'cards',
+    reorderLevel: 10,
+    costPerUnit: 65.0,
+    lastUpdated: 'Initial Stock'
   }
 ];
 
-function loadState(): InventoryState {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-      return JSON.parse(raw);
-    }
-  } catch (err) {
-    console.error('Error reading inventory file, initializing fresh:', err);
-  }
+class InventoryService {
+  private initialized = false;
 
-  const freshState: InventoryState = {
-    items: INITIAL_ITEMS,
-    logs: [
-      {
-        id: `LOG-${Date.now()}`,
-        orderNumber: 'SYS-INIT',
-        patientName: 'System Setup',
-        action: 'MANUAL_REFILL',
-        details: 'Initial laboratory reagent and vial stock initialized',
-        timestamp: new Date().toLocaleTimeString()
+  private async ensureInitialized() {
+    if (this.initialized) return;
+    try {
+      const count = await prisma.inventoryItemRecord.count();
+      if (count === 0) {
+        let seedItems = INITIAL_ITEMS;
+        let seedLogs: InventoryLog[] = [];
+
+        if (fs.existsSync(LEGACY_DATA_FILE)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(LEGACY_DATA_FILE, 'utf8'));
+            if (Array.isArray(parsed.items) && parsed.items.length > 0) seedItems = parsed.items;
+            if (Array.isArray(parsed.logs)) seedLogs = parsed.logs;
+          } catch {}
+        }
+
+        await prisma.inventoryItemRecord.createMany({ data: seedItems, skipDuplicates: true });
+        if (seedLogs.length > 0) {
+          await prisma.inventoryLogRecord.createMany({ data: seedLogs.slice(0, 50), skipDuplicates: true });
+        }
+        console.log('☁️ Inventory catalog & logs synchronized to Neon Cloud PostgreSQL!');
       }
-    ]
-  };
-  saveState(freshState);
-  return freshState;
-}
-
-function saveState(state: InventoryState): void {
-  try {
-    const dir = path.dirname(DATA_FILE);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+      this.initialized = true;
+    } catch (e) {
+      console.log('Inventory init note:', e);
     }
-    fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error saving inventory state:', err);
   }
-}
 
-export const inventoryService = {
-  getInventory(): InventoryState {
-    return loadState();
-  },
+  public async getInventory(): Promise<InventoryState> {
+    await this.ensureInitialized();
+    const [items, logs] = await Promise.all([
+      prisma.inventoryItemRecord.findMany({ orderBy: { id: 'asc' } }),
+      prisma.inventoryLogRecord.findMany({ orderBy: { createdAt: 'desc' }, take: 50 })
+    ]);
+    return { items, logs };
+  }
 
-  // Auto-deduct stock based on prescribed tests for patient
-  deductForOrder(orderNumber: string, patientName: string, testsList: any[] = []): { success: boolean; deducted: string[] } {
-    const state = loadState();
+  public async deductForOrder(orderNumber: string, patientName: string, testsList: any[]) {
+    await this.ensureInitialized();
+    const items = await prisma.inventoryItemRecord.findMany();
+    const itemById = new Map(items.map((i) => [i.id, i]));
     const deducted: string[] = [];
+    const vialsUsed = new Set<string>();
+    const kitsUsed = new Set<string>();
 
-    const testCodes = (testsList || []).map(t => (t.code || t.name || '').toUpperCase());
+    (testsList || []).forEach((t) => {
+      const name = String(t.name || '').toLowerCase();
+      const vial = String(t.vial || '').toLowerCase();
+      const cat = String(t.category || '').toLowerCase();
 
-    // 1. CBC Check
-    const hasCBC = testCodes.some(c => c.includes('CBC') || c.includes('COUNT') || c.includes('BLOOD'));
-    if (hasCBC || testCodes.length === 0) {
-      const edta = state.items.find(i => i.code === 'VIAL-EDTA');
-      if (edta && edta.currentStock > 0) {
-        edta.currentStock -= 1;
-        edta.lastUpdated = new Date().toLocaleTimeString();
-        deducted.push('1x EDTA Vial (Purple)');
+      if (vial.includes('purple') || name.includes('cbc') || name.includes('hb') || name.includes('hba1c')) {
+        vialsUsed.add('inv-1');
       }
-      const cbcKit = state.items.find(i => i.code === 'KIT-CBC');
-      if (cbcKit && cbcKit.currentStock > 0) {
-        cbcKit.currentStock -= 1;
-        cbcKit.lastUpdated = new Date().toLocaleTimeString();
-        deducted.push('1x CBC Diluent Reagent');
+      if (vial.includes('yellow') || vial.includes('sst') || vial.includes('red')) {
+        vialsUsed.add('inv-2');
       }
-    }
+      if (vial.includes('grey') || name.includes('glucose') || name.includes('sugar')) {
+        vialsUsed.add('inv-3');
+      }
+      if (vial.includes('cup') || cat.includes('clinical') || name.includes('urine') || name.includes('stool')) {
+        vialsUsed.add('inv-7');
+      }
 
-    // 2. Thyroid Check
-    const hasThyroid = testCodes.some(c => c.includes('THYROID') || c.includes('TSH'));
-    if (hasThyroid) {
-      const sst = state.items.find(i => i.code === 'VIAL-SST');
-      if (sst && sst.currentStock > 0) {
-        sst.currentStock -= 1;
-        sst.lastUpdated = new Date().toLocaleTimeString();
-        deducted.push('1x SST Yellow Vial');
+      if (cat.includes('hematology') || name.includes('cbc') || name.includes('hb')) {
+        kitsUsed.add('inv-4');
       }
-      const thyKit = state.items.find(i => i.code === 'KIT-THYROID');
-      if (thyKit && thyKit.currentStock > 0) {
-        thyKit.currentStock -= 1;
-        thyKit.lastUpdated = new Date().toLocaleTimeString();
-        deducted.push('1x Thyroid CLIA Cartridge');
+      if (cat.includes('biochem') || name.includes('lft') || name.includes('kft') || name.includes('lipid')) {
+        kitsUsed.add('inv-5');
       }
-    }
+      if (cat.includes('thyroid') || name.includes('tsh') || name.includes('vitamin')) {
+        kitsUsed.add('inv-6');
+      }
+      if (cat.includes('serology') || name.includes('dengue') || name.includes('widal') || name.includes('hiv')) {
+        kitsUsed.add('inv-8');
+      }
+    });
 
-    // 3. Biochemistry (LFT / KFT / Lipid)
-    const hasBio = testCodes.some(c => c.includes('LFT') || c.includes('KFT') || c.includes('LIPID') || c.includes('LIVER') || c.includes('KIDNEY'));
-    if (hasBio) {
-      const sst = state.items.find(i => i.code === 'VIAL-SST');
-      if (sst && sst.currentStock > 0) {
-        sst.currentStock -= 1;
-        sst.lastUpdated = new Date().toLocaleTimeString();
-        deducted.push('1x SST Yellow Vial');
-      }
-      const bioKit = state.items.find(i => i.code === 'KIT-BIO');
-      if (bioKit && bioKit.currentStock > 0) {
-        bioKit.currentStock -= 1;
-        bioKit.lastUpdated = new Date().toLocaleTimeString();
-        deducted.push('1x Biochemistry Reagent');
-      }
-    }
+    const nowTime = new Date().toLocaleTimeString();
+    const allIds = [...vialsUsed, ...kitsUsed];
 
-    // 4. Glucose / Sugar
-    const hasSugar = testCodes.some(c => c.includes('GLUCOSE') || c.includes('SUGAR') || c.includes('FASTING'));
-    if (hasSugar) {
-      const grey = state.items.find(i => i.code === 'VIAL-GREY');
-      if (grey && grey.currentStock > 0) {
-        grey.currentStock -= 1;
-        grey.lastUpdated = new Date().toLocaleTimeString();
-        deducted.push('1x Fluoride Grey Vial');
+    for (const id of allIds) {
+      const item = itemById.get(id);
+      if (item && item.currentStock > 0) {
+        await prisma.inventoryItemRecord.update({
+          where: { id },
+          data: {
+            currentStock: { decrement: 1 },
+            lastUpdated: nowTime
+          }
+        });
+        deducted.push(`${item.code} (-1)`);
       }
     }
 
     if (deducted.length > 0) {
-      state.logs.unshift({
-        id: `LOG-${Date.now()}`,
-        orderNumber,
-        patientName,
-        action: 'AUTO_DEDUCT',
-        details: `Deducted: ${deducted.join(', ')}`,
-        timestamp: new Date().toLocaleTimeString()
+      await prisma.inventoryLogRecord.create({
+        data: {
+          id: `LOG-${Date.now()}-${crypto.randomInt(100, 999)}`,
+          orderNumber,
+          patientName,
+          action: 'AUTO_DEDUCT',
+          details: `Consumed: ${deducted.join(', ')}`,
+          timestamp: nowTime
+        }
       });
-      // Keep last 40 logs
-      if (state.logs.length > 40) state.logs = state.logs.slice(0, 40);
-      saveState(state);
     }
 
-    return { success: true, deducted };
-  },
+    const updatedItems = await prisma.inventoryItemRecord.findMany({ orderBy: { id: 'asc' } });
+    return { deducted, items: updatedItems };
+  }
 
-  // Refill stock for an item
-  refillStock(itemId: string, qty: number): InventoryItem | null {
-    const state = loadState();
-    const item = state.items.find(i => i.id === itemId);
-    if (!item) return null;
+  public async refillStock(itemId: string, quantity: number) {
+    await this.ensureInitialized();
+    const existing = await prisma.inventoryItemRecord.findUnique({ where: { id: itemId } });
+    if (!existing) return null;
 
-    item.currentStock += qty;
-    item.lastUpdated = new Date().toLocaleTimeString();
-
-    state.logs.unshift({
-      id: `LOG-${Date.now()}`,
-      orderNumber: 'REFILL',
-      patientName: 'Lab Inventory Manager',
-      action: 'MANUAL_REFILL',
-      details: `Refilled +${qty} units of ${item.name}`,
-      timestamp: new Date().toLocaleTimeString()
+    const nowTime = new Date().toLocaleTimeString();
+    const updated = await prisma.inventoryItemRecord.update({
+      where: { id: itemId },
+      data: {
+        currentStock: { increment: quantity },
+        lastUpdated: nowTime
+      }
     });
 
-    saveState(state);
-    return item;
-  },
+    await prisma.inventoryLogRecord.create({
+      data: {
+        id: `LOG-${Date.now()}-${crypto.randomInt(100, 999)}`,
+        orderNumber: 'RESTOCK',
+        patientName: 'Lab Store Admin',
+        action: 'MANUAL_REFILL',
+        details: `Added +${quantity} ${updated.unit} to ${updated.name}`,
+        timestamp: nowTime
+      }
+    });
 
-  // Reset inventory to full standard state
-  resetInventory(): void {
-    const freshState: InventoryState = {
-      items: INITIAL_ITEMS,
-      logs: [
-        {
-          id: `LOG-${Date.now()}`,
-          orderNumber: 'RESET',
-          patientName: 'Admin',
-          action: 'MANUAL_REFILL',
-          details: 'All reagents, kits and vials reset to factory standard stock',
-          timestamp: new Date().toLocaleTimeString()
-        }
-      ]
-    };
-    saveState(freshState);
+    return updated;
   }
-};
+
+  public async resetInventory() {
+    await prisma.inventoryLogRecord.deleteMany({});
+    await prisma.inventoryItemRecord.deleteMany({});
+    const nowTime = new Date().toLocaleTimeString();
+    await prisma.inventoryItemRecord.createMany({
+      data: INITIAL_ITEMS.map((i) => ({ ...i, lastUpdated: nowTime }))
+    });
+  }
+}
+
+export const inventoryService = new InventoryService();

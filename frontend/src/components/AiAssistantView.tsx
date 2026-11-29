@@ -122,7 +122,7 @@ export default function AiAssistantView({ orders }: AiAssistantViewProps) {
             <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
               Load Case Presets:
             </label>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button 
                 type="button"
                 onClick={() => loadPreset('anemia')}

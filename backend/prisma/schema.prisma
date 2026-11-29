@@ -96,17 +96,18 @@ model Patient {
 }
 
 model Doctor {
-  id           String      @id @default(uuid())
-  tenantId     String
-  fullName     String
-  degree       String?     // MBBS, MD, etc.
-  hospital     String?
-  phone        String?
-  commissionPct Float      @default(0.0) // Doctor Referral Commission %
-  createdAt    DateTime    @default(now())
+  id             String      @id @default(uuid())
+  tenantId       String
+  fullName       String
+  degree         String?     // MBBS, MD, etc.
+  hospital       String?
+  phone          String?
+  commissionPct  Float       @default(0.0) // Doctor Referral Commission %
+  paidCommission Float       @default(0.0) // Tracked settled payout in Cloud DB
+  createdAt      DateTime    @default(now())
 
-  tenant       Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  orders       TestOrder[]
+  tenant         Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orders         TestOrder[]
 }
 
 // -------------------------------------------------------------
@@ -260,4 +261,74 @@ model Report {
 
   order           TestOrder    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   approvedBy      User?        @relation(fields: [approvedById], references: [id])
+}
+
+// -------------------------------------------------------------
+// 6. CLOUD PERSISTENCE FOR ORDER RESULTS, INVENTORY & HR AUDIT
+// -------------------------------------------------------------
+
+model OrderMetaRecord {
+  orderNumber     String   @id
+  tests           String
+  testsListJson   Json     @default("[]")
+  testResultsJson Json     @default("[]")
+  notes           String   @default("")
+  approvedByName  String?
+  updatedAt       DateTime @updatedAt
+}
+
+model InventoryItemRecord {
+  id           String  @id
+  name         String
+  code         String  @unique
+  category     String
+  currentStock Int
+  initialStock Int
+  unit         String
+  reorderLevel Int
+  costPerUnit  Float
+  lastUpdated  String
+}
+
+model InventoryLogRecord {
+  id          String   @id
+  orderNumber String
+  patientName String
+  action      String
+  details     String
+  timestamp   String
+  createdAt   DateTime @default(now())
+}
+
+model EmployeeProfileRecord {
+  userId             String   @id
+  empCode            String   @unique
+  phone              String
+  department         String
+  designation        String
+  shift              String
+  joiningDate        String
+  salary             Float
+  attendanceStatus   String   @default("ON_DUTY")
+  lastLoginAt        String?
+  lastLoginIp        String?
+  tokenInvalidBefore Int      @default(0)
+  updatedAt          DateTime @updatedAt
+}
+
+model AuthAuditLogRecord {
+  id           String   @id
+  userId       String?
+  employeeName String
+  email        String
+  role         String?
+  action       String
+  details      String
+  ipAddress    String
+  timestamp    DateTime @default(now())
+}
+
+model RevokedTokenRecord {
+  jti       String @id
+  expiresAt Int
 }

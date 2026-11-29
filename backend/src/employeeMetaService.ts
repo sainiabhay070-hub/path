@@ -1,5 +1,7 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+import { prisma } from './db';
 
 export type AttendanceStatus = 'ON_DUTY' | 'ON_LEAVE' | 'OFF_SHIFT';
 
@@ -13,8 +15,9 @@ export interface EmployeeHRProfile {
   joiningDate: string;
   salary: number;
   attendanceStatus: AttendanceStatus;
-  lastLoginAt?: string;
-  lastLoginIp?: string;
+  lastLoginAt?: string | null;
+  lastLoginIp?: string | null;
+  tokenInvalidBefore?: number;
   updatedAt: string;
 }
 
@@ -32,25 +35,17 @@ export type AuditAction =
 
 export interface AuthAuditLog {
   id: string;
-  userId?: string;
+  userId?: string | null;
   employeeName: string;
   email: string;
-  role?: string;
+  role?: string | null;
   action: AuditAction;
   details: string;
   ipAddress: string;
   timestamp: string;
 }
 
-interface EmployeeMetaStore {
-  profiles: Record<string, EmployeeHRProfile>;
-  auditLogs: AuthAuditLog[];
-  nextEmpSeq: number;
-  tokenInvalidBefore: Record<string, number>; // Unix timestamp (seconds) per userId
-}
-
-const DATA_DIR = path.join(__dirname, '..', 'data');
-const META_FILE = path.join(DATA_DIR, 'employees_meta.json');
+const LEGACY_META_FILE = path.join(__dirname, '..', 'data', 'employees_meta.json');
 
 const ROLE_DEFAULTS: Record<string, { department: string; designation: string; shift: string; salary: number }> = {
   PATHOLOGIST: {
@@ -92,142 +87,245 @@ const ROLE_DEFAULTS: Record<string, { department: string; designation: string; s
 };
 
 class EmployeeMetaService {
-  private store: EmployeeMetaStore = {
-    profiles: {},
-    auditLogs: [],
-    nextEmpSeq: 1001,
-    tokenInvalidBefore: {}
-  };
+  private migrated = false;
+  private tokenInvalidCache = new Map<string, number>();
 
-  constructor() {
-    this.ensureDataDir();
-    this.loadFromFile();
-  }
-
-  private ensureDataDir() {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-  }
-
-  private loadFromFile() {
+  public async ensureMigrated() {
+    if (this.migrated) return;
+    this.migrated = true;
     try {
-      if (fs.existsSync(META_FILE)) {
-        const raw = fs.readFileSync(META_FILE, 'utf8');
-        const parsed = JSON.parse(raw);
-        this.store = {
-          profiles: parsed.profiles || {},
-          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-          nextEmpSeq: typeof parsed.nextEmpSeq === 'number' ? parsed.nextEmpSeq : 1001,
-          tokenInvalidBefore: parsed.tokenInvalidBefore || {}
-        };
+      const existingProfiles = await prisma.employeeProfileRecord.count();
+      if (existingProfiles === 0 && fs.existsSync(LEGACY_META_FILE)) {
+        const raw = JSON.parse(fs.readFileSync(LEGACY_META_FILE, 'utf8'));
+        const profiles = raw.profiles || {};
+        const tokenInvalidBefore = raw.tokenInvalidBefore || {};
+
+        for (const [userId, p] of Object.entries<any>(profiles)) {
+          const invalidTs = Number(tokenInvalidBefore[userId] || 0);
+          await prisma.employeeProfileRecord.upsert({
+            where: { userId },
+            create: {
+              userId,
+              empCode: p.empCode || `EMP-${crypto.randomInt(1001, 9999)}`,
+              phone: p.phone || '+91 98100 00000',
+              department: p.department || 'General Lab',
+              designation: p.designation || 'Staff',
+              shift: p.shift || 'Morning Shift',
+              joiningDate: p.joiningDate || new Date().toISOString().split('T')[0],
+              salary: Number(p.salary || 25000),
+              attendanceStatus: p.attendanceStatus || 'ON_DUTY',
+              lastLoginAt: p.lastLoginAt || null,
+              lastLoginIp: p.lastLoginIp || null,
+              tokenInvalidBefore: invalidTs
+            },
+            update: {}
+          });
+          if (invalidTs > 0) this.tokenInvalidCache.set(userId, invalidTs);
+        }
+
+        const logs = Array.isArray(raw.auditLogs) ? raw.auditLogs : [];
+        for (const l of logs.slice(0, 100)) {
+          await prisma.authAuditLogRecord.upsert({
+            where: { id: l.id },
+            create: {
+              id: l.id,
+              userId: l.userId || null,
+              employeeName: l.employeeName || 'Staff',
+              email: l.email || '',
+              role: l.role || null,
+              action: l.action || 'LOGIN_SUCCESS',
+              details: l.details || '',
+              ipAddress: l.ipAddress || 'unknown',
+              timestamp: l.timestamp ? new Date(l.timestamp) : new Date()
+            },
+            update: {}
+          });
+        }
+        console.log('☁️ Employee HR profiles & audit logs migrated into Neon Cloud PostgreSQL!');
+      } else {
+        const rows = await prisma.employeeProfileRecord.findMany({
+          where: { tokenInvalidBefore: { gt: 0 } },
+          select: { userId: true, tokenInvalidBefore: true }
+        });
+        for (const r of rows) {
+          this.tokenInvalidCache.set(r.userId, r.tokenInvalidBefore);
+        }
       }
     } catch (e) {
-      console.warn('Employee meta load note, initializing clean store:', e);
+      console.log('EmployeeMeta init note:', e);
     }
   }
 
-  private saveToFile() {
-    try {
-      this.ensureDataDir();
-      fs.writeFileSync(META_FILE, JSON.stringify(this.store, null, 2), 'utf8');
-    } catch (e) {
-      console.error('Failed to save employee meta:', e);
+  private async generateNextEmpCode(): Promise<string> {
+    const existing = await prisma.employeeProfileRecord.findMany({ select: { empCode: true } });
+    let maxSeq = 1000;
+    for (const r of existing) {
+      const m = /^EMP-(\d+)$/.exec(r.empCode);
+      if (m) {
+        const num = parseInt(m[1]!, 10);
+        if (num > maxSeq) maxSeq = num;
+      }
     }
+    return `EMP-${maxSeq + 1}`;
   }
 
-  public getOrCreateProfile(user: { id: string; role: string; email: string; createdAt?: Date }): EmployeeHRProfile {
-    const existing = this.store.profiles[user.id];
+  public async getOrCreateProfile(user: { id: string; role: string; email: string; createdAt?: Date }): Promise<EmployeeHRProfile> {
+    await this.ensureMigrated();
+    const existing = await prisma.employeeProfileRecord.findUnique({ where: { userId: user.id } });
     if (existing) {
-      return existing;
+      return this.mapProfile(existing);
     }
 
     const defaults = ROLE_DEFAULTS[user.role] || ROLE_DEFAULTS.RECEPTIONIST;
-    const empCode = `EMP-${this.store.nextEmpSeq++}`;
+    const empCode = await this.generateNextEmpCode();
     const joiningDate = (user.createdAt ? new Date(user.createdAt) : new Date()).toISOString().split('T')[0];
 
-    // Friendly defaults for seeded accounts
     let phone = '+91 98100 00000';
     if (user.email.includes('pathologist')) phone = '+91 98111 22334';
     else if (user.email.includes('tech')) phone = '+91 98222 33445';
     else if (user.email.includes('reception')) phone = '+91 98333 44556';
     else if (user.email.includes('admin')) phone = '+91 98999 88776';
 
-    const profile: EmployeeHRProfile = {
-      userId: user.id,
-      empCode,
-      phone,
-      department: defaults.department,
-      designation: defaults.designation,
-      shift: defaults.shift,
-      joiningDate,
-      salary: defaults.salary,
-      attendanceStatus: 'ON_DUTY',
-      updatedAt: new Date().toISOString()
-    };
-
-    this.store.profiles[user.id] = profile;
-    this.saveToFile();
-    return profile;
+    const created = await prisma.employeeProfileRecord.create({
+      data: {
+        userId: user.id,
+        empCode,
+        phone,
+        department: defaults.department,
+        designation: defaults.designation,
+        shift: defaults.shift,
+        joiningDate,
+        salary: defaults.salary,
+        attendanceStatus: 'ON_DUTY',
+        tokenInvalidBefore: 0
+      }
+    });
+    return this.mapProfile(created);
   }
 
-  public upsertProfile(
+  public async getAllProfilesMap(): Promise<Map<string, EmployeeHRProfile>> {
+    await this.ensureMigrated();
+    const rows = await prisma.employeeProfileRecord.findMany();
+    const map = new Map<string, EmployeeHRProfile>();
+    for (const r of rows) {
+      map.set(r.userId, this.mapProfile(r));
+    }
+    return map;
+  }
+
+  public async upsertProfile(
     user: { id: string; role: string; email: string; createdAt?: Date },
     updates: Partial<Omit<EmployeeHRProfile, 'userId' | 'empCode'>>
-  ): EmployeeHRProfile {
-    const current = this.getOrCreateProfile(user);
-    const updated: EmployeeHRProfile = {
-      ...current,
-      ...updates,
-      userId: user.id,
-      empCode: current.empCode,
-      updatedAt: new Date().toISOString()
+  ): Promise<EmployeeHRProfile> {
+    const current = await this.getOrCreateProfile(user);
+    const updated = await prisma.employeeProfileRecord.update({
+      where: { userId: user.id },
+      data: {
+        ...(updates.phone !== undefined ? { phone: updates.phone } : {}),
+        ...(updates.department !== undefined ? { department: updates.department } : {}),
+        ...(updates.designation !== undefined ? { designation: updates.designation } : {}),
+        ...(updates.shift !== undefined ? { shift: updates.shift } : {}),
+        ...(updates.joiningDate !== undefined ? { joiningDate: updates.joiningDate } : {}),
+        ...(updates.salary !== undefined ? { salary: updates.salary } : {}),
+        ...(updates.attendanceStatus !== undefined ? { attendanceStatus: updates.attendanceStatus } : {}),
+        ...(updates.lastLoginAt !== undefined ? { lastLoginAt: updates.lastLoginAt } : {}),
+        ...(updates.lastLoginIp !== undefined ? { lastLoginIp: updates.lastLoginIp } : {}),
+        ...(updates.tokenInvalidBefore !== undefined ? { tokenInvalidBefore: updates.tokenInvalidBefore } : {})
+      }
+    });
+    return this.mapProfile(updated || current);
+  }
+
+  public async deleteProfile(userId: string) {
+    this.tokenInvalidCache.delete(userId);
+    await prisma.employeeProfileRecord.deleteMany({ where: { userId } });
+  }
+
+  public async revokeUserTokensBefore(userId: string, timestampSec?: number) {
+    const ts = timestampSec ?? Math.floor(Date.now() / 1000);
+    this.tokenInvalidCache.set(userId, ts);
+    await prisma.employeeProfileRecord.updateMany({
+      where: { userId },
+      data: { tokenInvalidBefore: ts }
+    });
+  }
+
+  public async getUserTokenInvalidBefore(userId: string): Promise<number> {
+    if (this.tokenInvalidCache.has(userId)) {
+      return this.tokenInvalidCache.get(userId) || 0;
+    }
+    const row = await prisma.employeeProfileRecord.findUnique({
+      where: { userId },
+      select: { tokenInvalidBefore: true }
+    });
+    const val = row?.tokenInvalidBefore || 0;
+    this.tokenInvalidCache.set(userId, val);
+    return val;
+  }
+
+  public async recordAudit(entry: Omit<AuthAuditLog, 'id' | 'timestamp'>): Promise<AuthAuditLog> {
+    await this.ensureMigrated();
+    const id = `AUD-${Date.now()}-${crypto.randomInt(100, 999)}`;
+    const row = await prisma.authAuditLogRecord.create({
+      data: {
+        id,
+        userId: entry.userId || null,
+        employeeName: entry.employeeName,
+        email: entry.email,
+        role: entry.role || null,
+        action: entry.action,
+        details: entry.details,
+        ipAddress: entry.ipAddress
+      }
+    });
+    return {
+      id: row.id,
+      userId: row.userId,
+      employeeName: row.employeeName,
+      email: row.email,
+      role: row.role,
+      action: row.action as AuditAction,
+      details: row.details,
+      ipAddress: row.ipAddress,
+      timestamp: row.timestamp.toISOString()
     };
-    this.store.profiles[user.id] = updated;
-    this.saveToFile();
-    return updated;
   }
 
-  public deleteProfile(userId: string) {
-    let changed = false;
-    if (this.store.profiles[userId]) {
-      delete this.store.profiles[userId];
-      changed = true;
-    }
-    if (this.store.tokenInvalidBefore[userId]) {
-      delete this.store.tokenInvalidBefore[userId];
-      changed = true;
-    }
-    if (changed) {
-      this.saveToFile();
-    }
+  public async getAuditLogs(limit = 100): Promise<AuthAuditLog[]> {
+    await this.ensureMigrated();
+    const rows = await prisma.authAuditLogRecord.findMany({
+      orderBy: { timestamp: 'desc' },
+      take: limit
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      userId: row.userId,
+      employeeName: row.employeeName,
+      email: row.email,
+      role: row.role,
+      action: row.action as AuditAction,
+      details: row.details,
+      ipAddress: row.ipAddress,
+      timestamp: row.timestamp.toISOString()
+    }));
   }
 
-  public revokeUserTokensBefore(userId: string, timestampSec?: number) {
-    this.store.tokenInvalidBefore[userId] = timestampSec ?? Math.floor(Date.now() / 1000);
-    this.saveToFile();
-  }
-
-  public getUserTokenInvalidBefore(userId: string): number {
-    return this.store.tokenInvalidBefore[userId] || 0;
-  }
-
-  public recordAudit(entry: Omit<AuthAuditLog, 'id' | 'timestamp'>): AuthAuditLog {
-    const log: AuthAuditLog = {
-      ...entry,
-      id: `AUD-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      timestamp: new Date().toISOString()
+  private mapProfile(r: any): EmployeeHRProfile {
+    return {
+      userId: r.userId,
+      empCode: r.empCode,
+      phone: r.phone,
+      department: r.department,
+      designation: r.designation,
+      shift: r.shift,
+      joiningDate: r.joiningDate,
+      salary: r.salary,
+      attendanceStatus: r.attendanceStatus as AttendanceStatus,
+      lastLoginAt: r.lastLoginAt || null,
+      lastLoginIp: r.lastLoginIp || null,
+      tokenInvalidBefore: r.tokenInvalidBefore || 0,
+      updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : new Date().toISOString()
     };
-    this.store.auditLogs.unshift(log);
-    if (this.store.auditLogs.length > 200) {
-      this.store.auditLogs = this.store.auditLogs.slice(0, 200);
-    }
-    this.saveToFile();
-    return log;
-  }
-
-  public getAuditLogs(limit = 50): AuthAuditLog[] {
-    return this.store.auditLogs.slice(0, limit);
   }
 }
 

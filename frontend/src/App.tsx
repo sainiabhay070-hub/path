@@ -25,7 +25,9 @@ import {
   MessageSquare,
   Shield,
   LogOut,
-  UserCheck
+  UserCheck,
+  Menu,
+  X
 } from 'lucide-react';
 
 import NewPatientModal from './components/NewPatientModal';
@@ -72,6 +74,24 @@ export default function App() {
   // 100% Clean Empty Orders State (Real-time data from Cloud Database or Registration)
   const [orders, setOrders] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+
+  // Real Lab Settings loaded from Neon PostgreSQL Tenant Table
+  const [labSettings, setLabSettings] = useState({
+    labName: 'City Care Pathology & Diagnostics',
+    licenseNo: 'NABL-2026-908',
+    phone: '9876543210',
+    email: 'central@citypathlab.com',
+    address: 'Sector 14, Main Diagnostic Hub, Delhi - 110001'
+  });
+  const [settingsForm, setSettingsForm] = useState({
+    labName: '',
+    licenseNo: '',
+    phone: '',
+    email: '',
+    address: ''
+  });
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
 
   const displayedOrders = useMemo(() => {
     if (!searchQuery.trim()) return orders;
@@ -87,16 +107,29 @@ export default function App() {
     );
   }, [orders, searchQuery]);
 
-  // Fetch real orders from Cloud DB when authenticated
+  // Fetch real orders & lab settings from Cloud DB when authenticated
   const fetchOrders = async () => {
     if (!getAuthToken()) return;
     try {
       const res = await axios.get(`${API_BASE_URL}/api/orders`);
-      if (res.data) {
+      if (Array.isArray(res.data)) {
         setOrders(res.data);
       }
     } catch (e) {
-      console.log('Could not load orders:', e);
+      console.error('Could not load orders:', e);
+    }
+  };
+
+  const fetchSettings = async () => {
+    if (!getAuthToken()) return;
+    try {
+      const res = await axios.get(`${API_BASE_URL}/api/settings`);
+      if (res.data && res.data.labName) {
+        setLabSettings(res.data);
+        setSettingsForm(res.data);
+      }
+    } catch (e) {
+      console.error('Could not load lab settings:', e);
     }
   };
 
@@ -141,30 +174,38 @@ export default function App() {
   useEffect(() => {
     if (currentUser) {
       fetchOrders();
+      fetchSettings();
     }
   }, [currentUser?.id]);
 
   const handlePatientRegistered = async (newOrder: any) => {
-    // Optimistically prepend, then fetch full DB state to ensure 100% sync
-    setOrders(prev => [newOrder, ...prev]);
+    // Deduplicate optimistic item, then fetch canonical Cloud DB state
+    setOrders(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
     await fetchOrders();
   };
 
   const handleResultsSubmitted = async (orderId: string, results: any[], notes?: string) => {
-    try {
-      await axios.put(`${API_BASE_URL}/api/orders/${orderId}/results`, { results, notes });
-      await fetchOrders();
-    } catch (err) {
-      // local fallback if offline
-      setOrders(orders.map(o => o.id === orderId ? { 
-        ...o, 
-        status: 'PENDING_APPROVAL', 
-        testResults: results,
-        notes: notes || o.notes,
-        badge: 'bg-amber-50 text-amber-700 border-amber-200' 
-      } : o));
-    }
+    await axios.put(`${API_BASE_URL}/api/orders/${orderId}/results`, { results, notes });
+    await fetchOrders();
     setSelectedOrderForEntry(null);
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingSettings) return;
+    setIsSavingSettings(true);
+    try {
+      const res = await axios.put(`${API_BASE_URL}/api/settings`, settingsForm);
+      if (res.data?.settings) {
+        setLabSettings(res.data.settings);
+        setSettingsForm(res.data.settings);
+      }
+      alert(res.data?.message || 'Laboratory settings saved permanently to Cloud PostgreSQL!');
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Failed to save laboratory settings.');
+    } finally {
+      setIsSavingSettings(false);
+    }
   };
 
   const handleResetDatabase = () => {
@@ -217,6 +258,7 @@ export default function App() {
     setCurrentUser(null);
     setOrders([]);
     setSelectedOrderForEntry(null);
+    setIsMobileSidebarOpen(false);
     setActiveTab('dashboard');
     setAuthNotice('');
   };
@@ -250,22 +292,39 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen bg-slate-50 font-sans text-slate-800">
+    <div className="flex h-screen w-full overflow-hidden bg-slate-50 font-sans text-slate-800 relative">
       
-      {/* 1. SIDEBAR */}
-      <aside className="w-60 bg-slate-900 text-slate-100 flex flex-col justify-between shadow-xl shrink-0">
-        <div>
-          <div className="p-5 border-b border-slate-800 flex items-center space-x-3">
-            <div className="bg-blue-600 p-2.5 rounded-xl shadow-lg shadow-blue-500/30">
-              <FlaskConical className="h-6 w-6 text-white" />
+      {/* MOBILE DRAWER BACKDROP */}
+      {isMobileSidebarOpen && (
+        <div
+          onClick={() => setIsMobileSidebarOpen(false)}
+          className="fixed inset-0 bg-slate-950/60 backdrop-blur-[1px] z-30 md:hidden"
+        />
+      )}
+
+      {/* 1. SIDEBAR (Responsive Drawer on Mobile, Fixed Column on Desktop) */}
+      <aside className={`fixed inset-y-0 left-0 z-40 w-64 md:static md:w-60 bg-slate-900 text-slate-100 flex flex-col justify-between shadow-xl shrink-0 transform transition-transform duration-200 ease-in-out ${isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}`}>
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="p-5 border-b border-slate-800 flex items-center justify-between space-x-2 shrink-0">
+            <div className="flex items-center space-x-3 min-w-0">
+              <div className="bg-blue-600 p-2.5 rounded-xl shadow-lg shadow-blue-500/30 shrink-0">
+                <FlaskConical className="h-6 w-6 text-white" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="font-bold text-lg tracking-wide text-white truncate">PLMS SaaS</h1>
+                <p className="text-xs text-blue-400 font-medium truncate">Digital Pathology v1.0</p>
+              </div>
             </div>
-            <div>
-              <h1 className="font-bold text-lg tracking-wide text-white">PLMS SaaS</h1>
-              <p className="text-xs text-blue-400 font-medium">Digital Pathology v1.0</p>
-            </div>
+            <button
+              onClick={() => setIsMobileSidebarOpen(false)}
+              className="md:hidden p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+              aria-label="Close Navigation"
+            >
+              <X className="h-5 w-5" />
+            </button>
           </div>
 
-          <nav className="p-3 space-y-1.5">
+          <nav className="p-3 space-y-1.5 flex-1 overflow-y-auto">
             {[
               { id: 'dashboard', label: 'Dashboard', icon: Activity },
               { id: 'patients', label: 'Patients & Orders', icon: Users },
@@ -289,6 +348,7 @@ export default function App() {
                   onClick={() => {
                     setActiveTab(item.id);
                     setSelectedOrderForEntry(null);
+                    setIsMobileSidebarOpen(false);
                   }}
                   className={`w-full flex items-center space-x-3 px-4 py-3 rounded-lg text-sm font-medium transition-all cursor-pointer ${
                     isActive 
@@ -296,19 +356,19 @@ export default function App() {
                       : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
                   }`}
                 >
-                  <Icon className="h-5 w-5" />
-                  <span>{item.label}</span>
+                  <Icon className="h-5 w-5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
                 </button>
               );
             })}
           </nav>
         </div>
 
-        <div className="p-4 border-t border-slate-800 bg-slate-950/50">
+        <div className="p-4 border-t border-slate-800 bg-slate-950/50 shrink-0">
           <div className="flex items-center space-x-3">
-            <Building2 className="h-8 w-8 text-slate-400" />
-            <div className="overflow-hidden">
-              <p className="text-xs font-semibold text-white truncate">City Care Pathology</p>
+            <Building2 className="h-8 w-8 text-slate-400 shrink-0" />
+            <div className="overflow-hidden min-w-0">
+              <p className="text-xs font-semibold text-white truncate">{labSettings.labName || 'PLMS SaaS Lab'}</p>
               <p className="text-[10px] text-emerald-400 font-medium">● Cloud DB Live</p>
             </div>
           </div>
@@ -316,26 +376,33 @@ export default function App() {
       </aside>
 
       {/* 2. MAIN CONTENT AREA */}
-      <main className="flex-1 flex flex-col overflow-hidden">
+      <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
         
         {/* Top Header */}
-        <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-4 sm:px-6 z-10 shrink-0 gap-3">
-          <div className="flex items-center space-x-3 flex-1 min-w-0 overflow-hidden">
-            <h2 className="text-base sm:text-lg font-bold text-slate-800 capitalize truncate">
+        <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-3 sm:px-6 z-10 shrink-0 gap-2 sm:gap-3">
+          <div className="flex items-center space-x-2.5 sm:space-x-3 flex-1 min-w-0 overflow-hidden">
+            <button
+              onClick={() => setIsMobileSidebarOpen(true)}
+              className="md:hidden p-2 -ml-1 text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer shrink-0"
+              aria-label="Open Navigation Menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <h2 className="text-sm sm:text-base lg:text-lg font-bold text-slate-800 capitalize truncate">
               {selectedOrderForEntry ? 'Result Entry' : (
                 activeTab === 'dashboard' ? 'Overview Dashboard' :
                 activeTab === 'patients' ? 'Patient Management' :
-                activeTab === 'samples' ? 'Sample Collection & Barcoding' :
+                activeTab === 'samples' ? 'Sample & Barcodes' :
                 activeTab === 'technician' ? 'Technician Worklist' :
-                activeTab === 'pathologist' ? 'Pathologist Approval Queue' :
-                activeTab === 'ai-assistant' ? 'Gemini AI Clinical Assistant' :
-                activeTab === 'inventory' ? 'Reagents & Stock Inventory' :
-                activeTab === 'doctors' ? 'Doctor Referral & Commission Tracker' :
-                activeTab === 'billing' ? 'Billing Counter & Receipts' : 
-                activeTab === 'staff' ? 'Employee Management & HR' : 'Lab Configuration'
+                activeTab === 'pathologist' ? 'Pathologist Queue' :
+                activeTab === 'ai-assistant' ? 'Gemini AI Assistant' :
+                activeTab === 'inventory' ? 'Reagents & Stock' :
+                activeTab === 'doctors' ? 'Doctor Commissions' :
+                activeTab === 'billing' ? 'Billing & Receipts' : 
+                activeTab === 'staff' ? 'Employee HR' : 'Lab Configuration'
               )}
             </h2>
-            <span className="hidden xl:inline-block px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
+            <span className="hidden 2xl:inline-block px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
               Branch: Central Lab
             </span>
           </div>
@@ -348,7 +415,7 @@ export default function App() {
                 placeholder="Search UHID / Phone..." 
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 pr-6 py-1.5 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 w-36 lg:w-44 xl:w-56 bg-slate-50"
+                className="pl-8 pr-6 py-1.5 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 w-36 lg:w-44 2xl:w-52 bg-slate-50"
               />
               {searchQuery && (
                 <button 
@@ -374,7 +441,7 @@ export default function App() {
                     setLoginModalInitialTab('register');
                     setIsLoginModalOpen(true);
                   }}
-                  className="hidden xl:flex items-center space-x-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-bold transition cursor-pointer"
+                  className="hidden 2xl:flex items-center space-x-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-bold transition cursor-pointer"
                   title="Add New Employee (Doctor, Tech, Receptionist)"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
@@ -387,7 +454,7 @@ export default function App() {
                   setLoginModalInitialTab('profile');
                   setIsLoginModalOpen(true);
                 }}
-                className="hidden lg:flex items-center space-x-1 px-2 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
+                className="hidden 2xl:flex items-center space-x-1 px-2 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
                 title="My Employee ID Card, Attendance & Change Password"
               >
                 <BadgeCheck className="h-3.5 w-3.5 text-blue-600" />
@@ -431,8 +498,31 @@ export default function App() {
         </header>
 
         {/* Dynamic Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-5 sm:space-y-6">
           
+          {/* Mobile Search Bar */}
+          {!selectedOrderForEntry && (
+            <div className="md:hidden relative">
+              <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search UHID, Name, Phone or Barcode..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-8 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 text-xs font-bold"
+                  title="Clear search"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          )}
+
           {selectedOrderForEntry ? (
             <TechnicianEntry 
               order={selectedOrderForEntry}
@@ -444,12 +534,12 @@ export default function App() {
               {/* TAB 1: DASHBOARD */}
               {activeTab === 'dashboard' && (
                 <>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="text-lg font-bold text-slate-800">Daily Operations</h3>
                       <p className="text-xs text-slate-500">Manage patient queue, sample collection and test verifications</p>
                     </div>
-                    <div className="flex space-x-3">
+                    <div className="flex flex-wrap gap-2 sm:gap-3">
                       {orders.length > 0 && (
                         <button 
                           onClick={handleResetDatabase}
@@ -462,14 +552,14 @@ export default function App() {
                       )}
                       <button 
                         onClick={() => setActiveTab('samples')}
-                        className="flex items-center space-x-2 bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-slate-800 transition cursor-pointer"
+                        className="flex items-center space-x-2 bg-slate-900 text-white px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium hover:bg-slate-800 transition cursor-pointer"
                       >
                         <QrCode className="h-4 w-4" />
                         <span>Quick Barcode Station</span>
                       </button>
                       <button 
                         onClick={() => setIsModalOpen(true)}
-                        className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 shadow-md shadow-blue-500/20 transition cursor-pointer"
+                        className="flex items-center space-x-2 bg-blue-600 text-white px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium hover:bg-blue-700 shadow-md shadow-blue-500/20 transition cursor-pointer"
                       >
                         <PlusCircle className="h-4 w-4" />
                         <span>New Patient Registration</span>
@@ -478,7 +568,7 @@ export default function App() {
                   </div>
 
                   {/* DYNAMIC KPI STATS CARDS */}
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     {[
                       { title: "Today's Registrations", value: orders.length.toString(), change: "Registered patients", icon: Users, color: "text-blue-600", bg: "bg-blue-50" },
                       { title: "Samples in Queue", value: orders.filter(o => o.status === 'SAMPLE_COLLECTED').length.toString(), change: "Pending processing", icon: Clock, color: "text-amber-600", bg: "bg-amber-50" },
@@ -503,12 +593,12 @@ export default function App() {
 
                   {/* ACTIVE ORDERS TABLE */}
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                    <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h4 className="font-bold text-slate-800 text-sm">Recent Test Orders</h4>
                         <p className="text-xs text-slate-400">Real-time status of incoming lab orders</p>
                       </div>
-                      <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">
+                      <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full shrink-0">
                         {orders.length} Active Orders
                       </span>
                     </div>
@@ -520,48 +610,52 @@ export default function App() {
                         <p className="text-xs text-slate-400 mt-0.5">Click "New Patient Registration" button above to add your first patient.</p>
                       </div>
                     ) : (
-                      <table className="w-full text-left text-sm text-slate-600">
-                        <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b border-slate-200">
-                          <tr>
-                            <th className="py-3 px-4">Order ID</th>
-                            <th className="py-3 px-4">Patient Name</th>
-                            <th className="py-3 px-4">Tests Ordered</th>
-                            <th className="py-3 px-4">Barcode</th>
-                            <th className="py-3 px-4">Status</th>
-                            <th className="py-3 px-4">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {displayedOrders.map((row, i) => (
-                            <tr key={i} className="hover:bg-slate-50/70 transition">
-                              <td className="py-3 px-4 font-medium text-slate-800">{row.id}</td>
-                              <td className="py-3 px-4 font-medium text-slate-700">{row.patient}</td>
-                              <td className="py-3 px-4 text-slate-600">{row.tests}</td>
-                              <td className="py-3 px-4 font-mono text-xs text-blue-600 font-semibold">{row.barcode}</td>
-                              <td className="py-3 px-4">
-                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${row.badge}`}>
-                                  {row.status.replace('_', ' ')}
-                                </span>
-                              </td>
-                              <td className="py-3 px-4 flex items-center space-x-2">
-                                <button 
-                                  onClick={() => setSelectedOrderForEntry(row)}
-                                  className="text-xs font-semibold text-purple-600 hover:text-purple-800 bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-md transition cursor-pointer"
-                                >
-                                  Enter Results
-                                </button>
-                                <button 
-                                  onClick={() => setSelectedOrderForReport(row)}
-                                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-md transition cursor-pointer flex items-center space-x-1"
-                                >
-                                  <FileText className="h-3 w-3" />
-                                  <span>PDF</span>
-                                </button>
-                              </td>
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[700px] text-left text-sm text-slate-600">
+                          <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b border-slate-200">
+                            <tr>
+                              <th className="py-3 px-4">Order ID</th>
+                              <th className="py-3 px-4">Patient Name</th>
+                              <th className="py-3 px-4">Tests Ordered</th>
+                              <th className="py-3 px-4">Barcode</th>
+                              <th className="py-3 px-4">Status</th>
+                              <th className="py-3 px-4">Action</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {displayedOrders.map((row) => (
+                              <tr key={row.id} className="hover:bg-slate-50/70 transition">
+                                <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">{row.id}</td>
+                                <td className="py-3 px-4 font-medium text-slate-700">{row.patient}</td>
+                                <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{row.tests}</td>
+                                <td className="py-3 px-4 font-mono text-xs text-blue-600 font-semibold whitespace-nowrap">{row.barcode}</td>
+                                <td className="py-3 px-4">
+                                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap ${row.badge}`}>
+                                    {row.status.replace('_', ' ')}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4">
+                                  <div className="flex items-center space-x-2 whitespace-nowrap">
+                                    <button 
+                                      onClick={() => setSelectedOrderForEntry(row)}
+                                      className="text-xs font-semibold text-purple-600 hover:text-purple-800 bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-md transition cursor-pointer"
+                                    >
+                                      Enter Results
+                                    </button>
+                                    <button 
+                                      onClick={() => setSelectedOrderForReport(row)}
+                                      className="text-xs font-semibold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-md transition cursor-pointer flex items-center space-x-1"
+                                    >
+                                      <FileText className="h-3 w-3" />
+                                      <span>PDF</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
                 </>
@@ -570,14 +664,14 @@ export default function App() {
               {/* TAB 2: PATIENTS & ORDERS */}
               {activeTab === 'patients' && (
                 <div className="space-y-4">
-                  <div className="flex justify-between items-center">
+                  <div className="flex flex-wrap justify-between items-center gap-3">
                     <div>
                       <h3 className="text-lg font-bold text-slate-800">Registered Patients Directory</h3>
                       <p className="text-xs text-slate-500">Search patients by UHID, Name or Phone Number</p>
                     </div>
                     <button 
                       onClick={() => setIsModalOpen(true)}
-                      className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-blue-700 transition cursor-pointer"
+                      className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-blue-700 transition cursor-pointer shrink-0"
                     >
                       <PlusCircle className="h-4 w-4" />
                       <span>Register New Patient</span>
@@ -592,38 +686,40 @@ export default function App() {
                         <p className="text-xs text-slate-400 mt-0.5">Register a patient to see their records here.</p>
                       </div>
                     ) : (
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b">
-                          <tr>
-                            <th className="py-3 px-4">UHID</th>
-                            <th className="py-3 px-4">Patient Name</th>
-                            <th className="py-3 px-4">Phone</th>
-                            <th className="py-3 px-4">Latest Test Order</th>
-                            <th className="py-3 px-4">Billing</th>
-                            <th className="py-3 px-4">Report</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {displayedOrders.map((p, idx) => (
-                            <tr key={idx} className="hover:bg-slate-50">
-                              <td className="py-3 px-4 font-mono font-bold text-blue-600">{p.uhid}</td>
-                              <td className="py-3 px-4 font-semibold text-slate-800">{p.patient}</td>
-                              <td className="py-3 px-4 text-slate-500">{p.phone}</td>
-                              <td className="py-3 px-4 text-slate-600">{p.tests}</td>
-                              <td className="py-3 px-4 font-bold text-slate-700">₹{p.totalAmount}</td>
-                              <td className="py-3 px-4">
-                                <button 
-                                  onClick={() => setSelectedOrderForReport(p)}
-                                  className="text-xs font-semibold text-blue-600 hover:underline flex items-center space-x-1 cursor-pointer"
-                                >
-                                  <FileText className="h-3.5 w-3.5" />
-                                  <span>View Report</span>
-                                </button>
-                              </td>
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[680px] text-left text-sm">
+                          <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b">
+                            <tr>
+                              <th className="py-3 px-4">UHID</th>
+                              <th className="py-3 px-4">Patient Name</th>
+                              <th className="py-3 px-4">Phone</th>
+                              <th className="py-3 px-4">Latest Test Order</th>
+                              <th className="py-3 px-4">Billing</th>
+                              <th className="py-3 px-4">Report</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {displayedOrders.map((p) => (
+                              <tr key={p.id} className="hover:bg-slate-50">
+                                <td className="py-3 px-4 font-mono font-bold text-blue-600 whitespace-nowrap">{p.uhid}</td>
+                                <td className="py-3 px-4 font-semibold text-slate-800">{p.patient}</td>
+                                <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{p.phone}</td>
+                                <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{p.tests}</td>
+                                <td className="py-3 px-4 font-bold text-slate-700 whitespace-nowrap">₹{p.totalAmount}</td>
+                                <td className="py-3 px-4">
+                                  <button 
+                                    onClick={() => setSelectedOrderForReport(p)}
+                                    className="text-xs font-semibold text-blue-600 hover:underline flex items-center space-x-1 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <FileText className="h-3.5 w-3.5" />
+                                    <span>View Report</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -645,19 +741,19 @@ export default function App() {
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {displayedOrders.map((order, idx) => (
-                        <div key={idx} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex justify-between items-center">
-                          <div className="space-y-1">
-                            <span className="font-mono text-xs bg-purple-50 text-purple-700 px-2 py-0.5 rounded font-bold">
+                      {displayedOrders.map((order) => (
+                        <div key={order.id} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-wrap sm:flex-nowrap justify-between items-center gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <span className="font-mono text-xs bg-purple-50 text-purple-700 px-2 py-0.5 rounded font-bold inline-block">
                               {order.barcode}
                             </span>
-                            <h4 className="font-bold text-slate-800 text-sm mt-1">{order.patient}</h4>
-                            <p className="text-xs text-slate-500">{order.tests}</p>
+                            <h4 className="font-bold text-slate-800 text-sm mt-1 break-words">{order.patient}</h4>
+                            <p className="text-xs text-slate-500 break-words">{order.tests}</p>
                             <p className="text-[11px] font-semibold text-slate-700">Vial Required: <span className="text-purple-600">{order.vial || 'Purple (EDTA)'}</span></p>
                           </div>
                           <button 
                             onClick={() => alert(`Printing Barcode Thermal Sticker for ${order.barcode}`)}
-                            className="flex items-center space-x-1.5 bg-slate-900 text-white px-3.5 py-2 rounded-lg text-xs font-semibold hover:bg-slate-800 transition cursor-pointer"
+                            className="flex items-center space-x-1.5 bg-slate-900 text-white px-3.5 py-2 rounded-lg text-xs font-semibold hover:bg-slate-800 transition cursor-pointer shrink-0"
                           >
                             <Printer className="h-4 w-4" />
                             <span>Print Sticker</span>
@@ -685,39 +781,41 @@ export default function App() {
                         <p className="text-xs text-slate-400 mt-0.5">Book a test order to start entering laboratory observations.</p>
                       </div>
                     ) : (
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b">
-                          <tr>
-                            <th className="py-3 px-4">Barcode</th>
-                            <th className="py-3 px-4">Patient</th>
-                            <th className="py-3 px-4">Test Assigned</th>
-                            <th className="py-3 px-4">Status</th>
-                            <th className="py-3 px-4">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {displayedOrders.map((o, idx) => (
-                            <tr key={idx} className="hover:bg-slate-50">
-                              <td className="py-3 px-4 font-mono font-bold text-purple-600">{o.barcode}</td>
-                              <td className="py-3 px-4 font-semibold text-slate-800">{o.patient}</td>
-                              <td className="py-3 px-4 text-slate-600">{o.tests}</td>
-                              <td className="py-3 px-4">
-                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${o.badge}`}>
-                                  {o.status.replace('_', ' ')}
-                                </span>
-                              </td>
-                              <td className="py-3 px-4">
-                                <button 
-                                  onClick={() => setSelectedOrderForEntry(o)}
-                                  className="bg-purple-600 text-white px-3 py-1.5 rounded-md text-xs font-semibold hover:bg-purple-700 transition cursor-pointer"
-                                >
-                                  Enter Observations →
-                                </button>
-                              </td>
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[640px] text-left text-sm">
+                          <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b">
+                            <tr>
+                              <th className="py-3 px-4">Barcode</th>
+                              <th className="py-3 px-4">Patient</th>
+                              <th className="py-3 px-4">Test Assigned</th>
+                              <th className="py-3 px-4">Status</th>
+                              <th className="py-3 px-4">Action</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {displayedOrders.map((o) => (
+                              <tr key={o.id} className="hover:bg-slate-50">
+                                <td className="py-3 px-4 font-mono font-bold text-purple-600 whitespace-nowrap">{o.barcode}</td>
+                                <td className="py-3 px-4 font-semibold text-slate-800">{o.patient}</td>
+                                <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{o.tests}</td>
+                                <td className="py-3 px-4">
+                                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap ${o.badge}`}>
+                                    {o.status.replace('_', ' ')}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4">
+                                  <button 
+                                    onClick={() => setSelectedOrderForEntry(o)}
+                                    className="bg-purple-600 text-white px-3 py-1.5 rounded-md text-xs font-semibold hover:bg-purple-700 transition cursor-pointer whitespace-nowrap"
+                                  >
+                                    Enter Observations →
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -739,19 +837,19 @@ export default function App() {
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 gap-4">
-                      {displayedOrders.map((o, idx) => (
-                        <div key={idx} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
-                          <div>
-                            <div className="flex items-center space-x-2">
+                      {displayedOrders.map((o) => (
+                        <div key={o.id} className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold text-slate-800 text-sm">{o.patient}</span>
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${o.badge}`}>
                                 {o.status.replace('_', ' ')}
                               </span>
                             </div>
-                            <p className="text-xs text-slate-600 mt-1">Tests: {o.tests} | Barcode: <span className="font-mono text-blue-600">{o.barcode}</span></p>
+                            <p className="text-xs text-slate-600 mt-1 break-words">Tests: {o.tests} | Barcode: <span className="font-mono text-blue-600">{o.barcode}</span></p>
                           </div>
 
-                          <div className="flex items-center space-x-2.5">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             {o.status === 'APPROVED' || o.status === 'COMPLETED' ? (
                               <>
                                 <span className="flex items-center space-x-1 text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-lg text-xs font-bold border border-emerald-200">
@@ -814,7 +912,7 @@ export default function App() {
                     <p className="text-xs text-slate-500">Track total revenue, collections, doctor commissions and print thermal receipts</p>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                       <p className="text-xs text-slate-500 font-medium">Total Billed</p>
                       <h4 className="text-2xl font-bold text-slate-800 mt-1">₹{orders.reduce((sum, o) => sum + (o.totalAmount || 0), 0)}</h4>
@@ -841,43 +939,45 @@ export default function App() {
                         <p className="text-xs text-slate-400 mt-0.5">Billing receipts will show up here as patients register.</p>
                       </div>
                     ) : (
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b">
-                          <tr>
-                            <th className="py-3 px-4">Invoice #</th>
-                            <th className="py-3 px-4">Patient</th>
-                            <th className="py-3 px-4">Ref Doctor</th>
-                            <th className="py-3 px-4">Amount</th>
-                            <th className="py-3 px-4">Mode</th>
-                            <th className="py-3 px-4 text-right">Receipt</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {displayedOrders.map((o, idx) => (
-                            <tr key={idx} className="hover:bg-slate-50">
-                              <td className="py-3 px-4 font-mono font-bold text-slate-700">{o.id}</td>
-                              <td className="py-3 px-4 font-medium text-slate-800">{o.patient}</td>
-                              <td className="py-3 px-4 text-xs">
-                                <span className="font-semibold text-slate-700">{o.doctor || 'Self / Walk-in'}</span>
-                                {o.doctorCommission > 0 && (
-                                  <span className="block text-[10px] text-purple-600 font-medium">Inc: ₹{o.doctorCommission}</span>
-                                )}
-                              </td>
-                              <td className="py-3 px-4 font-bold text-emerald-600">₹{o.totalAmount}</td>
-                              <td className="py-3 px-4 text-xs font-semibold text-slate-500">UPI / Cash</td>
-                              <td className="py-3 px-4 text-right">
-                                <button 
-                                  onClick={() => setSelectedOrderForReceipt(o)} 
-                                  className="text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition cursor-pointer inline-flex items-center space-x-1"
-                                >
-                                  <Printer className="h-3.5 w-3.5" />
-                                  <span>Print Slip</span>
-                                </button>
-                              </td>
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[680px] text-left text-sm">
+                          <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b">
+                            <tr>
+                              <th className="py-3 px-4">Invoice #</th>
+                              <th className="py-3 px-4">Patient</th>
+                              <th className="py-3 px-4">Ref Doctor</th>
+                              <th className="py-3 px-4">Amount</th>
+                              <th className="py-3 px-4">Mode</th>
+                              <th className="py-3 px-4 text-right">Receipt</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {displayedOrders.map((o) => (
+                              <tr key={o.id} className="hover:bg-slate-50">
+                                <td className="py-3 px-4 font-mono font-bold text-slate-700 whitespace-nowrap">{o.id}</td>
+                                <td className="py-3 px-4 font-medium text-slate-800">{o.patient}</td>
+                                <td className="py-3 px-4 text-xs">
+                                  <span className="font-semibold text-slate-700">{o.doctor || 'Self / Walk-in'}</span>
+                                  {o.doctorCommission > 0 && (
+                                    <span className="block text-[10px] text-purple-600 font-medium">Inc: ₹{o.doctorCommission}</span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-4 font-bold text-emerald-600 whitespace-nowrap">₹{o.totalAmount}</td>
+                                <td className="py-3 px-4 text-xs font-semibold text-slate-500 whitespace-nowrap">UPI / Cash</td>
+                                <td className="py-3 px-4 text-right">
+                                  <button 
+                                    onClick={() => setSelectedOrderForReceipt(o)} 
+                                    className="text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition cursor-pointer inline-flex items-center space-x-1 whitespace-nowrap"
+                                  >
+                                    <Printer className="h-3.5 w-3.5" />
+                                    <span>Print Slip</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -898,32 +998,72 @@ export default function App() {
               {/* TAB 9: LAB SETTINGS */}
               {activeTab === 'settings' && (
                 <div className="space-y-6 max-w-2xl">
-                  <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
-                    <h3 className="text-base font-bold text-slate-800 border-b pb-3">Laboratory Profile & Multi-Tenant Settings</h3>
+                  <form onSubmit={handleSaveSettings} className="bg-white p-5 sm:p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                      <h3 className="text-base font-bold text-slate-800">Laboratory Profile & Report Header Settings</h3>
+                      <span className="text-[11px] font-semibold bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                        Neon DB Synced
+                      </span>
+                    </div>
                     <div className="space-y-3">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Laboratory Legal Name</label>
-                        <input type="text" defaultValue="City Care Pathology & Diagnostics" className="w-full px-3 py-2 border rounded-lg text-sm bg-slate-50" />
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Laboratory Legal Name *</label>
+                        <input
+                          type="text"
+                          required
+                          value={settingsForm.labName}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, labName: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
                       </div>
-                      <div className="grid grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1">License / NABL Registration</label>
-                          <input type="text" defaultValue="NABL-LAB-2026-908" className="w-full px-3 py-2 border rounded-lg text-sm bg-slate-50" />
+                          <input
+                            type="text"
+                            value={settingsForm.licenseNo}
+                            onChange={(e) => setSettingsForm({ ...settingsForm, licenseNo: e.target.value })}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Central Phone</label>
-                          <input type="text" defaultValue="+91 9876543210" className="w-full px-3 py-2 border rounded-lg text-sm bg-slate-50" />
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">Central Phone *</label>
+                          <input
+                            type="text"
+                            required
+                            value={settingsForm.phone}
+                            onChange={(e) => setSettingsForm({ ...settingsForm, phone: e.target.value })}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
                         </div>
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Header Letterhead Note</label>
-                        <textarea defaultValue="ISO 15189 Certified Medical Laboratory. All tests verified by MD Pathologist." className="w-full px-3 py-2 border rounded-lg text-sm bg-slate-50" rows={2} />
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Lab Contact Email</label>
+                        <input
+                          type="email"
+                          value={settingsForm.email}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, email: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
                       </div>
-                      <button onClick={() => alert('Settings Saved Successfully!')} className="px-5 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700 transition cursor-pointer">
-                        Save Changes
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Report Letterhead Address</label>
+                        <textarea
+                          value={settingsForm.address}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, address: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          rows={2}
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={isSavingSettings}
+                        className="px-5 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700 disabled:opacity-60 transition cursor-pointer"
+                      >
+                        {isSavingSettings ? 'Saving to Cloud DB...' : 'Save Changes to Database'}
                       </button>
                     </div>
-                  </div>
+                  </form>
 
                   {/* DANGER ZONE: RESET ALL DATA */}
                   <div className="bg-rose-50/70 p-6 rounded-xl border border-rose-200 shadow-sm space-y-3">
@@ -962,6 +1102,7 @@ export default function App() {
         isOpen={!!selectedOrderForReport}
         onClose={() => setSelectedOrderForReport(null)}
         order={selectedOrderForReport}
+        labSettings={labSettings}
       />
 
       {/* THERMAL BILLING RECEIPT MODAL (80mm SLIP) */}
@@ -969,6 +1110,7 @@ export default function App() {
         isOpen={!!selectedOrderForReceipt}
         onClose={() => setSelectedOrderForReceipt(null)}
         order={selectedOrderForReceipt}
+        labSettings={labSettings}
       />
 
       {/* ROLE-BASED LOGIN & STAFF SWITCHER MODAL */}
@@ -991,6 +1133,7 @@ export default function App() {
         isOpen={!!selectedOrderForWhatsApp}
         onClose={() => setSelectedOrderForWhatsApp(null)}
         order={selectedOrderForWhatsApp}
+        labSettings={labSettings}
       />
 
       {/* ADMIN PASSWORD RE-AUTH MODAL FOR DATABASE WIPE */}

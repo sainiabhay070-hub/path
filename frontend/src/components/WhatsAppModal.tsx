@@ -16,19 +16,24 @@ interface WhatsAppModalProps {
   isOpen: boolean;
   onClose: () => void;
   order: any;
+  labSettings?: {
+    labName?: string;
+  };
 }
 
-export default function WhatsAppModal({ isOpen, onClose, order }: WhatsAppModalProps) {
+export default function WhatsAppModal({ isOpen, onClose, order, labSettings }: WhatsAppModalProps) {
   const [sentStatus, setSentStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   if (!isOpen || !order) return null;
 
-  const phone = order.phone || '9027685004';
+  const labName = labSettings?.labName || 'City Care Pathology & Diagnostics';
+  const pathologistName = order.approvedByName || 'Chief Consultant Pathologist';
+  const phone = order.phone || '';
   const cleanPhone = phone.replace(/[^0-9]/g, '');
   const reportUrl = `https://citycarepathlab.com/reports/${order.id}`;
   
-  const messageText = `Dear ${order.patient}, your verified diagnostic test report (${order.id}) from City Care Pathology is ready. Download authentic PDF report: ${reportUrl} - Thank you!`;
+  const messageText = `Dear ${order.patient}, your verified diagnostic test report (${order.id}) from ${labName} is ready. Download authentic PDF report: ${reportUrl} - Thank you!`;
 
   const handleSendViaGateway = async () => {
     setLoading(true);
@@ -80,10 +85,10 @@ export default function WhatsAppModal({ isOpen, onClose, order }: WhatsAppModalP
             <div className="flex items-center space-x-2 text-slate-700">
               <Smartphone className="h-4 w-4 text-slate-400" />
               <span>Recipient Mobile:</span>
-              <strong className="font-mono text-slate-900">+91 {phone}</strong>
+              <strong className="font-mono text-slate-900">{phone ? `+91 ${phone}` : 'No phone recorded'}</strong>
             </div>
             <span className="text-[10px] bg-emerald-50 text-emerald-700 font-bold px-2 py-0.5 rounded border border-emerald-200">
-              Active WhatsApp
+              {phone ? 'Active WhatsApp' : 'Missing Phone'}
             </span>
           </div>
 
@@ -92,14 +97,14 @@ export default function WhatsAppModal({ isOpen, onClose, order }: WhatsAppModalP
             <div className="bg-white p-3.5 rounded-lg rounded-tl-none shadow-sm max-w-[90%] text-xs text-slate-800 space-y-2 relative border border-slate-200">
               <div className="flex items-center space-x-1.5 pb-1 border-b border-slate-100 text-emerald-700 font-bold text-[11px]">
                 <ShieldCheck className="h-3.5 w-3.5" />
-                <span>City Care Pathology & Diagnostics</span>
+                <span>{labName}</span>
               </div>
               
               <p className="leading-relaxed">
                 Dear <strong>{order.patient}</strong>,
               </p>
               <p className="text-slate-600">
-                Your medical test results for Order <span className="font-mono font-bold text-blue-600">{order.id}</span> have been verified and signed by Dr. Rajesh Pathak (Chief Pathologist).
+                Your medical test results for Order <span className="font-mono font-bold text-blue-600">{order.id}</span> have been verified and signed by {pathologistName} (Authorized Pathologist).
               </p>
 
               <div className="bg-slate-50 p-2 rounded border border-slate-200 text-[11px] space-y-0.5 font-mono">
@@ -136,10 +141,11 @@ export default function WhatsAppModal({ isOpen, onClose, order }: WhatsAppModalP
             Cancel
           </button>
 
-          <div className="flex space-x-2">
+          <div className="flex flex-wrap gap-2">
             <button 
               onClick={handleOpenWhatsAppWeb}
-              className="flex items-center space-x-1 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 rounded-lg text-xs font-bold transition cursor-pointer"
+              disabled={!cleanPhone}
+              className="flex items-center space-x-1 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-300 rounded-lg text-xs font-bold transition cursor-pointer"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               <span>Open WA Web</span>
@@ -147,8 +153,8 @@ export default function WhatsAppModal({ isOpen, onClose, order }: WhatsAppModalP
 
             <button 
               onClick={handleSendViaGateway}
-              disabled={loading}
-              className="flex items-center space-x-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow transition cursor-pointer"
+              disabled={loading || !cleanPhone}
+              className="flex items-center space-x-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow transition cursor-pointer"
             >
               <Send className="h-3.5 w-3.5" />
               <span>{loading ? 'Sending...' : 'Auto-Dispatch'}</span>

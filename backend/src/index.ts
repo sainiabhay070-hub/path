@@ -1,7 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import crypto from 'crypto';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from './db';
 import { inventoryService } from './inventoryService';
 import { orderMetaService } from './orderMetaService';
 import { employeeMetaService } from './employeeMetaService';
@@ -25,6 +25,7 @@ import {
   verifyPassword,
   createAuthToken,
   revokeAuthToken,
+  initSecurityRevocationCache,
   authenticateOptional,
   requireAuth,
   requireRole,
@@ -32,7 +33,6 @@ import {
 } from './securityService';
 
 const app = express();
-const prisma = new PrismaClient();
 const PORT = process.env.PORT || 5000;
 
 // -------------------------------------------------------------
@@ -230,16 +230,19 @@ app.get('/api/health', (req: Request, res: Response) => {
 // -------------------------------------------------------------
 // ACTIVE EMPLOYEE AUTHENTICATION GUARD (Checks Token + Live DB Active Status)
 // -------------------------------------------------------------
-function formatEmployeeResponse(user: {
-  id: string;
-  name: string;
-  email: string;
-  role: any;
-  signatureUrl?: string | null;
-  isActive: boolean;
-  createdAt: Date;
-}) {
-  const hr = employeeMetaService.getOrCreateProfile(user);
+async function formatEmployeeResponse(
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    role: any;
+    signatureUrl?: string | null;
+    isActive: boolean;
+    createdAt: Date;
+  },
+  preloadedHr?: any
+) {
+  const hr = preloadedHr || (await employeeMetaService.getOrCreateProfile(user));
   return {
     id: user.id,
     name: user.name,
@@ -267,7 +270,7 @@ function requireActiveAuth(req: AuthenticatedRequest, res: Response, next: NextF
       if (!req.user?.id) {
         return res.status(401).json({ success: false, error: 'Invalid session' });
       }
-      const invalidBefore = employeeMetaService.getUserTokenInvalidBefore(req.user.id);
+      const invalidBefore = await employeeMetaService.getUserTokenInvalidBefore(req.user.id);
       if (invalidBefore && req.user.iat < invalidBefore) {
         return res.status(401).json({
           success: false,
@@ -303,20 +306,29 @@ app.get('/api/orders', requireActiveAuth, async (req: Request, res: Response) =>
   try {
     const tenant = await getOrCreateDefaultTenant();
 
-    const orders = await prisma.testOrder.findMany({
-      where: { tenantId: tenant.id },
-      include: {
-        patient: true,
-        samples: true,
-        report: true,
-        doctor: true
-      },
-      orderBy: { createdAt: 'desc' }
-    });
+    const [orders, metaMap] = await Promise.all([
+      prisma.testOrder.findMany({
+        where: { tenantId: tenant.id },
+        include: {
+          patient: true,
+          samples: true,
+          report: {
+            include: {
+              approvedBy: {
+                select: { name: true, signatureUrl: true }
+              }
+            }
+          },
+          doctor: true
+        },
+        orderBy: { createdAt: 'desc' }
+      }),
+      orderMetaService.getAllMetasMap()
+    ]);
 
     const formattedOrders = orders.map(o => {
-      // Retrieve persistent metadata (tests, observations, clinical notes)
-      const meta = orderMetaService.getOrderMeta(o.orderNumber);
+      // Retrieve persistent Cloud DB metadata (tests, observations, clinical notes)
+      const meta = metaMap.get(o.orderNumber);
 
       const status = o.report?.status === 'APPROVED' ? 'APPROVED' : o.status;
       const badge =
@@ -342,6 +354,10 @@ app.get('/api/orders', requireActiveAuth, async (req: Request, res: Response) =>
         barcode: o.samples[0]?.barcode || 'NO-BARCODE',
         status,
         totalAmount: o.totalAmount,
+        discountAmount: o.discountAmount || 0,
+        approvedByName: o.report?.approvedBy?.name || meta?.approvedByName || '',
+        approvedBySignature: o.report?.approvedBy?.signatureUrl || '',
+        approvedAt: o.report?.approvedAt ? o.report.approvedAt.toLocaleDateString() : '',
         badge,
         time: o.createdAt.toLocaleTimeString()
       };
@@ -395,6 +411,27 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
 
     const tenant = await getOrCreateDefaultTenant();
     const branchId = tenant.branches[0]!.id;
+
+    // Prevent accidental rapid duplicate order submission (15s window for same patient phone, name & amount)
+    const fifteenSecsAgo = new Date(Date.now() - 15000);
+    const recentDup = await prisma.testOrder.findFirst({
+      where: {
+        tenantId: tenant.id,
+        totalAmount: serverTotalAmount,
+        createdAt: { gte: fifteenSecsAgo },
+        patient: {
+          phone: cleanPhone,
+          fullName: { equals: cleanName, mode: 'insensitive' }
+        }
+      },
+      select: { orderNumber: true }
+    });
+    if (recentDup) {
+      return res.status(409).json({
+        success: false,
+        error: `Duplicate booking detected (${recentDup.orderNumber}). Please wait a moment before creating an identical order.`
+      });
+    }
 
     // Cryptographically random IDs (Prevents predictable enumeration)
     const uhid = `UHID-${crypto.randomInt(100000, 999999)}`;
@@ -454,11 +491,11 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
     });
 
     // 5. Auto-deduct reagents from inventory audit using canonical tests
-    const inventoryResult = inventoryService.deductForOrder(orderNumber, cleanName, canonicalTests);
+    const inventoryResult = await inventoryService.deductForOrder(orderNumber, cleanName, canonicalTests);
 
-    // 6. Persist canonical ordered tests list in OrderMetaService
+    // 6. Persist canonical ordered tests list in PostgreSQL OrderMetaRecord
     const testsStr = canonicalTests.map((t) => t.name).join(', ');
-    orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests);
+    await orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests);
 
     res.status(201).json({
       success: true,
@@ -536,7 +573,7 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireRole(['TEC
       normalHigh: sanitizeNumber(r.normalHigh, 0, 100000, 100)
     }));
 
-    orderMetaService.saveResults(orderNumber, cleanResults, cleanNotes);
+    await orderMetaService.saveResults(orderNumber, cleanResults, cleanNotes);
 
     res.json({
       success: true,
@@ -589,10 +626,13 @@ app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireRole(['PAT
       }
     });
 
+    await orderMetaService.saveApprovalMeta(orderNumber, req.user!.name);
+
     res.json({
       success: true,
       message: 'Report approved & digitally signed by Pathologist!',
       orderNumber: order.orderNumber,
+      approvedByName: req.user!.name,
       status: 'APPROVED'
     });
   } catch (error) {
@@ -616,7 +656,7 @@ app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requir
 
     const adminUser = await prisma.user.findUnique({ where: { id: req.user!.id } });
     if (!adminUser || !verifyPassword(adminPassword, adminUser.passwordHash)) {
-      employeeMetaService.recordAudit({
+      await employeeMetaService.recordAudit({
         userId: req.user!.id,
         employeeName: req.user!.name,
         email: req.user!.email,
@@ -631,17 +671,19 @@ app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requir
       });
     }
 
+    const tenant = await getOrCreateDefaultTenant();
     await prisma.report.deleteMany({});
     await prisma.testResult.deleteMany({});
     await prisma.sample.deleteMany({});
     await prisma.testOrderItem.deleteMany({});
     await prisma.testOrder.deleteMany({});
     await prisma.patient.deleteMany({});
+    await prisma.doctor.updateMany({ where: { tenantId: tenant.id }, data: { paidCommission: 0 } });
 
-    inventoryService.resetInventory();
-    orderMetaService.resetAll();
+    await inventoryService.resetInventory();
+    await orderMetaService.resetAll();
 
-    employeeMetaService.recordAudit({
+    await employeeMetaService.recordAudit({
       userId: req.user!.id,
       employeeName: req.user!.name,
       email: req.user!.email,
@@ -681,6 +723,8 @@ app.get('/api/doctors', requireActiveAuth, async (req: AuthenticatedRequest, res
       const totalOrders = d.orders.length;
       const totalBilled = d.orders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
       const totalCommission = Math.round((totalBilled * d.commissionPct) / 100);
+      const paidCommission = Math.round(d.paidCommission || 0);
+      const balanceCommission = Math.max(0, totalCommission - paidCommission);
       return {
         id: d.id,
         fullName: d.fullName,
@@ -690,7 +734,9 @@ app.get('/api/doctors', requireActiveAuth, async (req: AuthenticatedRequest, res
         commissionPct: d.commissionPct,
         totalOrders,
         totalBilled,
-        totalCommission
+        totalCommission,
+        paidCommission,
+        balanceCommission
       };
     });
 
@@ -720,6 +766,19 @@ app.post('/api/doctors', requireActiveAuth, requireRole(['LAB_ADMIN', 'RECEPTION
 
     const tenant = await getOrCreateDefaultTenant();
 
+    const existingDoc = await prisma.doctor.findFirst({
+      where: {
+        tenantId: tenant.id,
+        fullName: { equals: cleanName, mode: 'insensitive' }
+      }
+    });
+    if (existingDoc) {
+      return res.status(409).json({
+        success: false,
+        error: `Referring doctor "${existingDoc.fullName}" is already registered.`
+      });
+    }
+
     const doctor = await prisma.doctor.create({
       data: {
         tenantId: tenant.id,
@@ -738,12 +797,65 @@ app.post('/api/doctors', requireActiveAuth, requireRole(['LAB_ADMIN', 'RECEPTION
   }
 });
 
+app.post('/api/doctors/:id/payout', requireActiveAuth, requireRole(['LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const id = sanitizeString(req.params.id, 100);
+    const tenant = await getOrCreateDefaultTenant();
+
+    const doctor = await prisma.doctor.findFirst({
+      where: { id, tenantId: tenant.id },
+      include: { orders: true }
+    });
+    if (!doctor) {
+      return res.status(404).json({ success: false, error: 'Referring doctor not found' });
+    }
+
+    const totalBilled = doctor.orders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+    const totalCommission = Math.round((totalBilled * doctor.commissionPct) / 100);
+    const currentlyPaid = Math.round(doctor.paidCommission || 0);
+    const balance = Math.max(0, totalCommission - currentlyPaid);
+
+    if (balance <= 0) {
+      return res.status(400).json({ success: false, error: 'No pending commission balance to pay out' });
+    }
+
+    const requestedAmount = req.body?.amount !== undefined
+      ? Math.round(sanitizeNumber(req.body.amount, 1, balance, balance))
+      : balance;
+
+    const updated = await prisma.doctor.update({
+      where: { id: doctor.id },
+      data: { paidCommission: currentlyPaid + requestedAmount }
+    });
+
+    await employeeMetaService.recordAudit({
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'STATUS_CHANGED',
+      details: `Recorded ₹${requestedAmount} commission payout to ${doctor.fullName}`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({
+      success: true,
+      message: `Paid ₹${requestedAmount} commission to ${doctor.fullName}`,
+      paidCommission: updated.paidCommission,
+      balanceCommission: Math.max(0, totalCommission - updated.paidCommission)
+    });
+  } catch (error) {
+    console.error('Error recording doctor payout:', error);
+    res.status(500).json({ success: false, error: 'Failed to record doctor commission payout' });
+  }
+});
+
 // -------------------------------------------------------------
 // 10. INVENTORY MANAGEMENT (Reagents, Vials & Low Stock Alerts)
 // -------------------------------------------------------------
-app.get('/api/inventory', requireActiveAuth, (req: AuthenticatedRequest, res: Response) => {
+app.get('/api/inventory', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const state = inventoryService.getInventory();
+    const state = await inventoryService.getInventory();
     const lowStockCount = state.items.filter(i => i.currentStock <= i.reorderLevel).length;
     const totalStockValue = Math.round(state.items.reduce((sum, i) => sum + (i.currentStock * i.costPerUnit), 0));
 
@@ -768,7 +880,7 @@ app.post('/api/inventory/refill', requireActiveAuth, requireRole(['TECHNICIAN', 
     const cleanItemId = sanitizeString(itemId, 50);
     const qty = Math.floor(sanitizeNumber(quantity, 1, 10000, 50));
 
-    const updated = inventoryService.refillStock(cleanItemId, qty);
+    const updated = await inventoryService.refillStock(cleanItemId, qty);
     if (!updated) {
       return res.status(404).json({ success: false, error: 'Inventory item not found' });
     }
@@ -794,21 +906,27 @@ async function listEmployeesHandler(req: AuthenticatedRequest, res: Response) {
     const tenant = await getOrCreateDefaultTenant();
     await getOrCreateDefaultStaffUsers(tenant.id);
 
-    const users = await prisma.user.findMany({
-      where: { tenantId: tenant.id },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        signatureUrl: true,
-        isActive: true,
-        createdAt: true
-      },
-      orderBy: { createdAt: 'asc' }
-    });
+    const [users, hrMap] = await Promise.all([
+      prisma.user.findMany({
+        where: { tenantId: tenant.id },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          signatureUrl: true,
+          isActive: true,
+          createdAt: true
+        },
+        orderBy: { createdAt: 'asc' }
+      }),
+      employeeMetaService.getAllProfilesMap()
+    ]);
 
-    res.json(users.map(formatEmployeeResponse));
+    const formatted = await Promise.all(
+      users.map(u => formatEmployeeResponse(u, hrMap.get(u.id)))
+    );
+    res.json(formatted);
   } catch (error) {
     console.error('Error fetching employees:', error);
     res.status(500).json({ success: false, error: 'Failed to fetch employee records' });
@@ -905,9 +1023,9 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       hrUpdates.attendanceStatus = attendanceStatus;
     }
 
-    employeeMetaService.upsertProfile(newUser, hrUpdates);
+    const createdProfile = await employeeMetaService.upsertProfile(newUser, hrUpdates);
 
-    employeeMetaService.recordAudit({
+    await employeeMetaService.recordAudit({
       userId: newUser.id,
       employeeName: newUser.name,
       email: newUser.email,
@@ -930,7 +1048,7 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
           email: newUser.email,
           role: newUser.role,
           isActive: false,
-          empCode: employeeMetaService.getOrCreateProfile(newUser).empCode
+          empCode: createdProfile.empCode
         }
       });
     }
@@ -947,7 +1065,7 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       pendingApproval: false,
       message: `${cleanRole} employee account registered & activated successfully`,
       token,
-      user: formatEmployeeResponse(newUser)
+      user: await formatEmployeeResponse(newUser, createdProfile)
     });
   } catch (error) {
     console.error('Employee registration error:', error);
@@ -975,17 +1093,17 @@ app.get('/api/auth/me', requireActiveAuth, async (req: AuthenticatedRequest, res
       return res.status(401).json({ success: false, error: 'Employee session invalid' });
     }
 
-    res.json({ success: true, user: formatEmployeeResponse(user) });
+    res.json({ success: true, user: await formatEmployeeResponse(user) });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to verify active session' });
   }
 });
 
 // Server-side Session Token Revocation on Logout
-app.post('/api/auth/logout', requireActiveAuth, (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/auth/logout', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   if (req.user) {
-    revokeAuthToken(req.user);
-    employeeMetaService.recordAudit({
+    await revokeAuthToken(req.user);
+    await employeeMetaService.recordAudit({
       userId: req.user.id,
       employeeName: req.user.name,
       email: req.user.email,
@@ -1034,7 +1152,7 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
 
     if (!user) {
       recordAccountLoginFailure(cleanEmail);
-      employeeMetaService.recordAudit({
+      await employeeMetaService.recordAudit({
         employeeName: 'Unknown User',
         email: cleanEmail,
         action: 'LOGIN_FAILED',
@@ -1045,7 +1163,7 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
     }
 
     if (!user.isActive) {
-      employeeMetaService.recordAudit({
+      await employeeMetaService.recordAudit({
         userId: user.id,
         employeeName: user.name,
         email: user.email,
@@ -1062,7 +1180,7 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
 
     if (!verifyPassword(password, user.passwordHash)) {
       const failStatus = recordAccountLoginFailure(cleanEmail);
-      employeeMetaService.recordAudit({
+      await employeeMetaService.recordAudit({
         userId: user.id,
         employeeName: user.name,
         email: user.email,
@@ -1083,12 +1201,12 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
 
     clearAccountLockout(cleanEmail);
 
-    employeeMetaService.upsertProfile(user, {
+    const updatedHr = await employeeMetaService.upsertProfile(user, {
       lastLoginAt: new Date().toISOString(),
       lastLoginIp: clientIp
     });
 
-    employeeMetaService.recordAudit({
+    await employeeMetaService.recordAudit({
       userId: user.id,
       employeeName: user.name,
       email: user.email,
@@ -1108,7 +1226,7 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
     res.json({
       success: true,
       token,
-      user: formatEmployeeResponse(user)
+      user: await formatEmployeeResponse(user, updatedHr)
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -1124,8 +1242,13 @@ app.get('/api/employees', requireActiveAuth, listEmployeesHandler);
 app.post('/api/employees', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), registerEmployeeHandler);
 
 // Audit Logs (Admin Only) - placed before :id param routes
-app.get('/api/employees/audit-logs', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), (req: AuthenticatedRequest, res: Response) => {
-  res.json(employeeMetaService.getAuditLogs(100));
+app.get('/api/employees/audit-logs', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const logs = await employeeMetaService.getAuditLogs(100);
+    res.json(logs);
+  } catch (error) {
+    res.status(500).json({ success: false, error: 'Failed to load security audit logs' });
+  }
 });
 
 // Update Employee Profile, Role, HR Metadata, or Active/Suspended Status (Admin Only)
@@ -1186,18 +1309,18 @@ app.put('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPE
       hrUpdates.attendanceStatus = attendanceStatus;
     }
 
-    employeeMetaService.upsertProfile(updatedUser, hrUpdates);
+    const updatedHr = await employeeMetaService.upsertProfile(updatedUser, hrUpdates);
 
     const statusChanged = typeof isActive === 'boolean' && isActive !== existing.isActive;
     const roleChanged = Boolean(updateData.role && updateData.role !== existing.role);
     if ((statusChanged && !updatedUser.isActive) || roleChanged) {
-      employeeMetaService.revokeUserTokensBefore(id);
+      await employeeMetaService.revokeUserTokensBefore(id);
     }
     if (statusChanged && updatedUser.isActive) {
       clearAccountLockout(updatedUser.email);
     }
 
-    employeeMetaService.recordAudit({
+    await employeeMetaService.recordAudit({
       userId: updatedUser.id,
       employeeName: updatedUser.name,
       email: updatedUser.email,
@@ -1212,7 +1335,7 @@ app.put('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPE
     res.json({
       success: true,
       message: 'Employee record updated successfully',
-      user: formatEmployeeResponse(updatedUser)
+      user: await formatEmployeeResponse(updatedUser, updatedHr)
     });
   } catch (error) {
     console.error('Error updating employee:', error);
@@ -1240,8 +1363,8 @@ app.put('/api/employees/:id/attendance', requireActiveAuth, async (req: Authenti
       return res.status(404).json({ success: false, error: 'Employee not found' });
     }
 
-    employeeMetaService.upsertProfile(user, { attendanceStatus });
-    res.json({ success: true, user: formatEmployeeResponse(user) });
+    const updatedHr = await employeeMetaService.upsertProfile(user, { attendanceStatus });
+    res.json({ success: true, user: await formatEmployeeResponse(user, updatedHr) });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to update attendance status' });
   }
@@ -1280,10 +1403,10 @@ app.put('/api/employees/:id/reset-password', requireActiveAuth, async (req: Auth
     });
 
     // Invalidate all previously issued session tokens & clear brute-force lockout
-    employeeMetaService.revokeUserTokensBefore(id);
+    await employeeMetaService.revokeUserTokensBefore(id);
     clearAccountLockout(target.email);
 
-    employeeMetaService.recordAudit({
+    await employeeMetaService.recordAudit({
       userId: target.id,
       employeeName: target.name,
       email: target.email,
@@ -1320,9 +1443,9 @@ app.delete('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'S
     });
 
     await prisma.user.delete({ where: { id } });
-    employeeMetaService.deleteProfile(id);
+    await employeeMetaService.deleteProfile(id);
 
-    employeeMetaService.recordAudit({
+    await employeeMetaService.recordAudit({
       employeeName: existing.name,
       email: existing.email,
       role: existing.role,
@@ -1335,6 +1458,82 @@ app.delete('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'S
   } catch (error) {
     console.error('Delete employee error:', error);
     res.status(500).json({ success: false, error: 'Failed to delete employee account' });
+  }
+});
+
+// -------------------------------------------------------------
+// 11B. LABORATORY PROFILE & REPORT LETTERHEAD SETTINGS (PostgreSQL Tenant)
+// -------------------------------------------------------------
+app.get('/api/settings', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const tenant = await getOrCreateDefaultTenant();
+    res.json({
+      labName: tenant.labName,
+      licenseNo: tenant.licenseNo || 'NABL-2026-908',
+      phone: tenant.phone || '9876543210',
+      email: tenant.email || 'central@citypathlab.com',
+      address: tenant.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001'
+    });
+  } catch (error) {
+    console.error('Settings fetch error:', error);
+    res.status(500).json({ success: false, error: 'Failed to load lab settings' });
+  }
+});
+
+app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { labName, licenseNo, phone, email, address } = req.body;
+    const tenant = await getOrCreateDefaultTenant();
+
+    const cleanLabName = sanitizeString(labName, 140);
+    if (!cleanLabName || cleanLabName.length < 3) {
+      return res.status(400).json({ success: false, error: 'Laboratory display name must be at least 3 characters' });
+    }
+    const cleanPhone = sanitizeString(phone, 20);
+    if (!validatePhone(cleanPhone)) {
+      return res.status(400).json({ success: false, error: 'Valid 10-13 digit emergency contact phone is required' });
+    }
+    const cleanLicense = sanitizeString(licenseNo, 80) || tenant.licenseNo || 'NABL-2026-908';
+    const cleanEmail = sanitizeString(email, 120) || tenant.email;
+    const cleanAddress = sanitizeString(address, 250) || tenant.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001';
+
+    const updated = await prisma.tenant.update({
+      where: { id: tenant.id },
+      data: {
+        labName: cleanLabName,
+        licenseNo: cleanLicense,
+        phone: cleanPhone,
+        email: cleanEmail,
+        address: cleanAddress
+      },
+      include: { branches: true }
+    });
+    cachedTenant = updated;
+
+    await employeeMetaService.recordAudit({
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'PROFILE_UPDATED',
+      details: `Updated Laboratory Profile & Report Header settings (${updated.labName})`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({
+      success: true,
+      message: 'Laboratory settings saved permanently to Cloud PostgreSQL!',
+      settings: {
+        labName: updated.labName,
+        licenseNo: updated.licenseNo || '',
+        phone: updated.phone,
+        email: updated.email,
+        address: updated.address || ''
+      }
+    });
+  } catch (error) {
+    console.error('Settings update error:', error);
+    res.status(500).json({ success: false, error: 'Failed to save laboratory settings' });
   }
 });
 
@@ -1507,8 +1706,9 @@ app.post('/api/notifications/send-report', requireActiveAuth, requireRole(['RECE
     const cleanPatient = sanitizeString(patientName, 100);
     const cleanPhone = sanitizeString(phone, 20);
 
+    const tenant = await getOrCreateDefaultTenant();
     const reportUrl = downloadUrl || `https://citycarepathlab.com/reports/${cleanOrderId}`;
-    const messageTemplate = `Dear ${cleanPatient}, your verified medical diagnostic test report (${cleanOrderId}) is now READY. View/Download authentic PDF: ${reportUrl} - City Care Pathology Lab.`;
+    const messageTemplate = `Dear ${cleanPatient}, your verified medical diagnostic test report (${cleanOrderId}) is now READY. View/Download authentic PDF: ${reportUrl} - ${tenant.labName}.`;
 
     console.log(`📱 [DISPATCHED SMS / WHATSAPP] To: ${cleanPhone} -> Message: ${messageTemplate}`);
 
@@ -1549,6 +1749,10 @@ app.listen(PORT, async () => {
   console.log(`🤖 Gemini AI Clinical Assistant Active`);
   console.log(`=================================================\n`);
   try {
+    await initSecurityRevocationCache();
+    await employeeMetaService.ensureMigrated();
+    await orderMetaService.ensureLegacyImported();
+    await inventoryService.getInventory();
     const tenant = await getOrCreateDefaultTenant();
     await getOrCreateDefaultDoctors(tenant.id);
     await getOrCreateDefaultStaffUsers(tenant.id);

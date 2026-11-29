@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { prisma } from './db';
 
 export interface OrderMeta {
   orderNumber: string;
@@ -7,98 +8,124 @@ export interface OrderMeta {
   testsList: any[];
   testResults: any[];
   notes: string;
+  approvedByName?: string | null;
   updatedAt: string;
 }
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
-const META_FILE = path.join(DATA_DIR, 'orders_meta.json');
+const LEGACY_META_FILE = path.join(__dirname, '..', 'data', 'orders_meta.json');
 
 class OrderMetaService {
-  private metas: Map<string, OrderMeta> = new Map();
+  private seededFromJson = false;
 
-  constructor() {
-    this.ensureDataDir();
-    this.loadFromFile();
-  }
-
-  private ensureDataDir() {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-  }
-
-  private loadFromFile() {
+  public async ensureLegacyImported() {
+    if (this.seededFromJson) return;
+    this.seededFromJson = true;
     try {
-      if (fs.existsSync(META_FILE)) {
-        const raw = fs.readFileSync(META_FILE, 'utf8');
-        const data: Record<string, OrderMeta> = JSON.parse(raw);
-        this.metas = new Map(Object.entries(data));
+      const existingCount = await prisma.orderMetaRecord.count();
+      if (existingCount === 0 && fs.existsSync(LEGACY_META_FILE)) {
+        const raw = JSON.parse(fs.readFileSync(LEGACY_META_FILE, 'utf8'));
+        for (const [orderNumber, meta] of Object.entries<any>(raw)) {
+          await prisma.orderMetaRecord.upsert({
+            where: { orderNumber },
+            create: {
+              orderNumber,
+              tests: meta.tests || 'Complete Blood Count (CBC)',
+              testsListJson: Array.isArray(meta.testsList) ? meta.testsList : [],
+              testResultsJson: Array.isArray(meta.testResults) ? meta.testResults : [],
+              notes: meta.notes || '',
+              approvedByName: meta.approvedByName || null
+            },
+            update: {}
+          });
+        }
+        console.log('☁️ Migrated legacy orders_meta.json into Neon Cloud PostgreSQL!');
       }
     } catch (e) {
-      console.warn('Orders meta load note, starting fresh:', e);
-      this.metas = new Map();
+      console.log('OrderMeta migration note:', e);
     }
   }
 
-  private saveToFile() {
-    try {
-      this.ensureDataDir();
-      const obj = Object.fromEntries(this.metas.entries());
-      fs.writeFileSync(META_FILE, JSON.stringify(obj, null, 2), 'utf8');
-    } catch (e) {
-      console.error('Failed to save orders meta:', e);
+  public async saveOrderInit(orderNumber: string, tests: string, testsList: any[] = []) {
+    await this.ensureLegacyImported();
+    const record = await prisma.orderMetaRecord.upsert({
+      where: { orderNumber },
+      create: {
+        orderNumber,
+        tests,
+        testsListJson: testsList,
+        testResultsJson: [],
+        notes: ''
+      },
+      update: {
+        tests,
+        testsListJson: testsList
+      }
+    });
+    return this.mapRecord(record);
+  }
+
+  public async saveResults(orderNumber: string, results: any[], notes = '') {
+    await this.ensureLegacyImported();
+    const existing = await prisma.orderMetaRecord.findUnique({ where: { orderNumber } });
+    const record = await prisma.orderMetaRecord.upsert({
+      where: { orderNumber },
+      create: {
+        orderNumber,
+        tests: existing?.tests || 'Complete Blood Count (CBC)',
+        testsListJson: existing?.testsListJson || [],
+        testResultsJson: results,
+        notes: notes || ''
+      },
+      update: {
+        testResultsJson: results,
+        ...(notes !== undefined ? { notes } : {})
+      }
+    });
+    return this.mapRecord(record);
+  }
+
+  public async saveApprovalMeta(orderNumber: string, approvedByName: string) {
+    await this.ensureLegacyImported();
+    await prisma.orderMetaRecord.upsert({
+      where: { orderNumber },
+      create: {
+        orderNumber,
+        tests: 'Complete Blood Count (CBC)',
+        testsListJson: [],
+        testResultsJson: [],
+        notes: '',
+        approvedByName
+      },
+      update: {
+        approvedByName
+      }
+    });
+  }
+
+  public async getAllMetasMap(): Promise<Map<string, OrderMeta>> {
+    await this.ensureLegacyImported();
+    const rows = await prisma.orderMetaRecord.findMany();
+    const map = new Map<string, OrderMeta>();
+    for (const r of rows) {
+      map.set(r.orderNumber, this.mapRecord(r));
     }
+    return map;
   }
 
-  public saveOrderInit(orderNumber: string, tests: string, testsList: any[] = []) {
-    const existing = this.metas.get(orderNumber) || {
-      orderNumber,
-      tests,
-      testsList,
-      testResults: [],
-      notes: '',
-      updatedAt: new Date().toISOString()
+  public async resetAll() {
+    await prisma.orderMetaRecord.deleteMany({});
+  }
+
+  private mapRecord(r: any): OrderMeta {
+    return {
+      orderNumber: r.orderNumber,
+      tests: r.tests,
+      testsList: Array.isArray(r.testsListJson) ? r.testsListJson : [],
+      testResults: Array.isArray(r.testResultsJson) ? r.testResultsJson : [],
+      notes: r.notes || '',
+      approvedByName: r.approvedByName || null,
+      updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : new Date().toISOString()
     };
-
-    existing.tests = tests;
-    existing.testsList = testsList;
-    existing.updatedAt = new Date().toISOString();
-
-    this.metas.set(orderNumber, existing);
-    this.saveToFile();
-    return existing;
-  }
-
-  public saveResults(orderNumber: string, results: any[], notes = '') {
-    const existing = this.metas.get(orderNumber) || {
-      orderNumber,
-      tests: 'Complete Blood Count (CBC)',
-      testsList: [],
-      testResults: [],
-      notes: '',
-      updatedAt: new Date().toISOString()
-    };
-
-    existing.testResults = results;
-    if (notes) existing.notes = notes;
-    existing.updatedAt = new Date().toISOString();
-
-    this.metas.set(orderNumber, existing);
-    this.saveToFile();
-    return existing;
-  }
-
-  public getOrderMeta(orderNumber: string): OrderMeta | undefined {
-    return this.metas.get(orderNumber);
-  }
-
-  public getAllMetas(): Map<string, OrderMeta> {
-    return this.metas;
-  }
-
-  public resetAll() {
-    this.metas.clear();
-    this.saveToFile();
   }
 }
 

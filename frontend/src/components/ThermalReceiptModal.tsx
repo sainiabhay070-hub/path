@@ -6,12 +6,27 @@ interface ThermalReceiptModalProps {
   isOpen: boolean;
   onClose: () => void;
   order: any;
+  labSettings?: {
+    labName?: string;
+    licenseNo?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+  };
 }
 
-export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalReceiptModalProps) {
+export default function ThermalReceiptModal({ isOpen, onClose, order, labSettings }: ThermalReceiptModalProps) {
   const receiptRef = useRef<HTMLDivElement>(null);
 
   if (!isOpen || !order) return null;
+
+  const labName = labSettings?.labName || 'City Care Pathology & Diagnostics';
+  const labLicense = labSettings?.licenseNo || 'NABL-2026-908';
+  const labPhone = labSettings?.phone || '9876543210';
+  const labAddress = labSettings?.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001';
+  const discountVal = Number(order.discountAmount || 0);
+  const totalVal = Number(order.totalAmount || 0);
+  const subtotalVal = totalVal + discountVal;
 
   const handlePrint = () => {
     const printContent = receiptRef.current;
@@ -23,17 +38,21 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
       return;
     }
 
+    const safeLabName = escapeHtml(labName.toUpperCase());
+    const safeLabAddress = escapeHtml(labAddress);
+    const safeLabPhone = escapeHtml(labPhone);
+    const safeLabLicense = escapeHtml(labLicense);
     const safeId = escapeHtml(order.id);
-    const safeUhid = escapeHtml(order.uhid || 'UHID-8921');
-    const safeTime = escapeHtml(order.time || '10:30 AM');
+    const safeUhid = escapeHtml(order.uhid || 'PENDING');
+    const safeTime = escapeHtml(order.time || 'Recorded');
     const safePatient = escapeHtml(order.patient);
     const safePhone = escapeHtml(order.phone || '—');
     const safeDoctor = escapeHtml(order.doctor || 'Self / Walk-in');
     const safeTests = escapeHtml(order.tests || 'Complete Blood Count (CBC)');
     const safeBarcode = escapeHtml(order.barcode);
-    const safeDiscount = Number(order.discountAmount || 0).toFixed(2);
-    const safeTotal = Number(order.totalAmount || 0).toFixed(2);
-    const safeSubtotal = (Number(order.totalAmount || 0) + Number(order.discountAmount || 0)).toFixed(2);
+    const safeDiscount = discountVal.toFixed(2);
+    const safeTotal = totalVal.toFixed(2);
+    const safeSubtotal = subtotalVal.toFixed(2);
 
     printWindow.document.write(`
       <!DOCTYPE html>
@@ -65,10 +84,9 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
         </head>
         <body>
           <div class="text-center">
-            <div class="bold" style="font-size: 14px;">CITY CARE PATHOLOGY</div>
-            <div style="font-size: 10px;">ISO 15189 & NABL ACCREDITED LAB</div>
-            <div style="font-size: 9px;">Central Delhi | Ph: +91 11 2345 6789</div>
-            <div style="font-size: 9px;">GSTIN: 07AAAAA0000A1Z5</div>
+            <div class="bold" style="font-size: 14px;">${safeLabName}</div>
+            <div style="font-size: 10px;">ISO 15189 & NABL ACCREDITED LAB (${safeLabLicense})</div>
+            <div style="font-size: 9px;">${safeLabAddress} | Ph: ${safeLabPhone}</div>
           </div>
 
           <div class="divider"></div>
@@ -151,10 +169,10 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
           <div ref={receiptRef} className="bg-white p-5 rounded-lg shadow-sm w-full font-mono text-xs text-slate-800 border border-slate-300 space-y-3">
             
             <div className="text-center border-b border-dashed border-slate-300 pb-2">
-              <h3 className="font-bold text-sm text-slate-900 uppercase">City Care Pathology</h3>
-              <p className="text-[10px] text-slate-500">ISO 15189 & NABL Accredited</p>
-              <p className="text-[9px] text-slate-400">Plot 14, Health City, Central Delhi</p>
-              <p className="text-[9px] text-slate-500 font-semibold mt-0.5">GSTIN: 07AAAAA0000A1Z5</p>
+              <h3 className="font-bold text-sm text-slate-900 uppercase break-words">{labName}</h3>
+              <p className="text-[10px] text-slate-500">ISO 15189 & NABL ({labLicense})</p>
+              <p className="text-[9px] text-slate-400 break-words">{labAddress}</p>
+              <p className="text-[9px] text-slate-500 font-semibold mt-0.5">Ph: {labPhone}</p>
             </div>
 
             <div className="space-y-1 text-[11px] border-b border-dashed border-slate-300 pb-2">
@@ -164,19 +182,19 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">UHID:</span>
-                <span className="font-bold text-blue-600">{order.uhid || 'UHID-8921'}</span>
+                <span className="font-bold text-blue-600">{order.uhid || 'PENDING'}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Patient:</span>
-                <span className="font-bold">{order.patient}</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 shrink-0">Patient:</span>
+                <span className="font-bold text-right break-words">{order.patient}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Phone:</span>
-                <span>{order.phone || '9027685004'}</span>
+                <span>{order.phone || '—'}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Ref Doctor:</span>
-                <span className="font-semibold">{order.doctor || 'Self / Walk-in'}</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 shrink-0">Ref Doctor:</span>
+                <span className="font-semibold text-right break-words">{order.doctor || 'Self / Walk-in'}</span>
               </div>
             </div>
 
@@ -185,24 +203,24 @@ export default function ThermalReceiptModal({ isOpen, onClose, order }: ThermalR
                 <span>Test Item</span>
                 <span>Amount</span>
               </div>
-              <div className="flex justify-between text-xs py-0.5">
-                <span>{order.tests || 'Complete Blood Count (CBC)'}</span>
-                <span className="font-bold">₹{order.totalAmount || 350}.00</span>
+              <div className="flex justify-between gap-2 text-xs py-0.5">
+                <span className="break-words">{order.tests || 'Complete Blood Count (CBC)'}</span>
+                <span className="font-bold shrink-0">₹{subtotalVal.toFixed(2)}</span>
               </div>
             </div>
 
             <div className="space-y-1 text-xs border-b border-dashed border-slate-300 pb-2">
               <div className="flex justify-between text-slate-600">
                 <span>Subtotal:</span>
-                <span>₹{order.totalAmount || 350}.00</span>
+                <span>₹{subtotalVal.toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Discount:</span>
-                <span>₹0.00</span>
+                <span>₹{discountVal.toFixed(2)}</span>
               </div>
               <div className="flex justify-between font-bold text-sm text-slate-900 pt-1 border-t border-slate-200">
                 <span>Total Paid:</span>
-                <span className="text-emerald-600">₹{order.totalAmount || 350}.00</span>
+                <span className="text-emerald-600">₹{totalVal.toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-[11px] text-slate-500">
                 <span>Mode:</span>
