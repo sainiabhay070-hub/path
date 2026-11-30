@@ -87,37 +87,52 @@ export const PARAMETERS_BY_TEST: Record<string, TestParameterDef[]> = {
  */
 export function getParametersForOrder(order: any): TestParameterDef[] {
   const testsStr = (order?.tests || '').toLowerCase();
+  const collected: TestParameterDef[] = [];
+  const seen = new Set<string>();
 
-  // If specific categories match
-  if (testsStr.includes('lft') || testsStr.includes('liver')) {
-    return PARAMETERS_BY_TEST.LFT;
+  const appendSet = (list: TestParameterDef[]) => {
+    for (const item of list) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        collected.push(item);
+      }
+    }
+  };
+
+  if (testsStr.includes('package') || testsStr.includes('pkg') || testsStr.includes('wellness') || testsStr.includes('platinum')) {
+    appendSet(PARAMETERS_BY_TEST.HEMATOLOGY.slice(0, 4));
+    appendSet(PARAMETERS_BY_TEST.DIABETIC.slice(0, 2));
+    appendSet(PARAMETERS_BY_TEST.LFT.slice(0, 4));
+    appendSet(PARAMETERS_BY_TEST.KFT.slice(0, 2));
   }
-  if (testsStr.includes('kft') || testsStr.includes('rft') || testsStr.includes('kidney')) {
-    return PARAMETERS_BY_TEST.KFT;
+
+  if (testsStr.includes('cbc') || testsStr.includes('hemoglobin') || testsStr.includes('platelet') || testsStr.includes('esr') || testsStr.includes('blood group') || testsStr.includes('smear') || testsStr.includes('pt/inr')) {
+    appendSet(PARAMETERS_BY_TEST.HEMATOLOGY);
+  }
+  if (testsStr.includes('lft') || testsStr.includes('liver') || testsStr.includes('bilirubin') || testsStr.includes('sgot')) {
+    appendSet(PARAMETERS_BY_TEST.LFT);
+  }
+  if (testsStr.includes('kft') || testsStr.includes('rft') || testsStr.includes('kidney') || testsStr.includes('uric acid') || testsStr.includes('electrolytes') || testsStr.includes('calcium')) {
+    appendSet(PARAMETERS_BY_TEST.KFT);
   }
   if (testsStr.includes('lipid') || testsStr.includes('cholesterol')) {
-    return PARAMETERS_BY_TEST.LIPID;
+    appendSet(PARAMETERS_BY_TEST.LIPID);
   }
-  if (testsStr.includes('thyroid') || testsStr.includes('tsh') || testsStr.includes('t3')) {
-    return PARAMETERS_BY_TEST.THYROID;
+  if (testsStr.includes('thyroid') || testsStr.includes('tsh') || testsStr.includes('t3') || testsStr.includes('ft3')) {
+    appendSet(PARAMETERS_BY_TEST.THYROID);
   }
-  if (testsStr.includes('glucose') || testsStr.includes('sugar') || testsStr.includes('hba1c') || testsStr.includes('fbs') || testsStr.includes('diabetic')) {
-    return PARAMETERS_BY_TEST.DIABETIC;
+  if (testsStr.includes('glucose') || testsStr.includes('sugar') || testsStr.includes('hba1c') || testsStr.includes('fbs') || testsStr.includes('ppbs') || testsStr.includes('rbs') || testsStr.includes('ogtt') || testsStr.includes('diabetic')) {
+    appendSet(PARAMETERS_BY_TEST.DIABETIC);
   }
   if (testsStr.includes('urine') || testsStr.includes('cue') || testsStr.includes('stool')) {
-    return PARAMETERS_BY_TEST.URINE;
+    appendSet(PARAMETERS_BY_TEST.URINE);
   }
   if (testsStr.includes('dengue') || testsStr.includes('widal') || testsStr.includes('crp') || testsStr.includes('malaria')) {
-    return PARAMETERS_BY_TEST.SEROLOGY;
+    appendSet(PARAMETERS_BY_TEST.SEROLOGY);
   }
-  if (testsStr.includes('package') || testsStr.includes('pkg') || testsStr.includes('wellness') || testsStr.includes('platinum')) {
-    // Return comprehensive package parameters (CBC + FBS + LFT + KFT)
-    return [
-      ...PARAMETERS_BY_TEST.HEMATOLOGY.slice(0, 4),
-      ...PARAMETERS_BY_TEST.DIABETIC.slice(0, 2),
-      ...PARAMETERS_BY_TEST.LFT.slice(0, 4),
-      ...PARAMETERS_BY_TEST.KFT.slice(0, 2)
-    ];
+
+  if (collected.length > 0) {
+    return collected;
   }
 
   // Default to Complete Blood Count (CBC)

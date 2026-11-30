@@ -98,13 +98,16 @@ export const CATEGORIES = [
   { id: 'Health Packages', label: 'Health Packages', icon: '📦' },
 ];
 
+const POPULAR_TEST_IDS = ['hem-1', 'bio-1', 'bio-2', 'thy-1', 'dia-1', 'dia-4', 'uri-1', 'ser-1'];
+
 interface NewPatientModalProps {
   isOpen: boolean;
   onClose: () => void;
   onPatientRegistered: (patientData: any) => void;
+  onPrintReceipt?: (orderData: any) => void;
 }
 
-export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }: NewPatientModalProps) {
+export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, onPrintReceipt }: NewPatientModalProps) {
   const [fullName, setFullName] = useState('');
   const [age, setAge] = useState('');
   const [gender, setGender] = useState('MALE');
@@ -245,8 +248,8 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
               <User className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="font-bold text-slate-900 text-base">New Patient Registration & Test Prescriptions</h3>
-              <p className="text-xs text-slate-500">Categorized Diagnostic Catalog with Real-Time Price Calculation</p>
+              <h3 className="font-bold text-slate-900 text-base">New Patient Registration &amp; Bill</h3>
+              <p className="text-xs text-slate-500">Enter patient info, pick tests, and generate bill &amp; sample barcode in 1 step</p>
             </div>
           </div>
           <button 
@@ -265,7 +268,7 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
             <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center space-x-1.5">
                 <User className="h-3.5 w-3.5 text-blue-600" />
-                <span>1. Patient Demographics</span>
+                <span>1. Patient Details</span>
               </h4>
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -349,9 +352,9 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center space-x-1.5">
                     <FlaskConical className="h-3.5 w-3.5 text-purple-600" />
-                    <span>2. Select Prescribed Tests by Category *</span>
+                    <span>2. Select Prescribed Tests *</span>
                   </h4>
-                  <p className="text-[11px] text-slate-400">Choose single tests or complete organ profiles</p>
+                  <p className="text-[11px] text-slate-400">Tap quick-pick tests below or search by name</p>
                 </div>
 
                 {/* Instant Search Bar */}
@@ -373,6 +376,33 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
                       ✕
                     </button>
                   )}
+                </div>
+              </div>
+
+              {/* 1-CLICK MOST COMMON DAILY TESTS */}
+              <div className="bg-amber-50/60 border border-amber-200/80 rounded-xl p-2.5 space-y-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                  ⭐ Most Common Daily Tests (1-Click Select)
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {DIAGNOSTIC_TESTS_CATALOG.filter(t => POPULAR_TEST_IDS.includes(t.id)).map(test => {
+                    const isChecked = selectedTests.some(s => s.id === test.id);
+                    return (
+                      <button
+                        key={test.id}
+                        type="button"
+                        onClick={() => toggleTest(test)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer flex items-center space-x-1.5 ${
+                          isChecked
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:text-blue-700'
+                        }`}
+                      >
+                        <span>{isChecked ? '✓' : '+'} {test.code}</span>
+                        <span className={isChecked ? 'text-blue-100' : 'text-emerald-700'}>₹{test.price}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -572,7 +602,7 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
                 {isLoading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Saving to Neon Cloud...</span>
+                    <span>Saving Patient Order...</span>
                   </>
                 ) : (
                   <>
@@ -628,7 +658,21 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
               </div>
             )}
 
-            <div className="flex justify-center space-x-3">
+            <div className="flex flex-wrap justify-center gap-3">
+              {onPrintReceipt && newOrderData && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const saved = newOrderData;
+                    handleCloseModal();
+                    onPrintReceipt(saved);
+                  }}
+                  className="flex items-center space-x-2 bg-blue-600 text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:bg-blue-700 cursor-pointer"
+                >
+                  <Printer className="h-4 w-4" />
+                  <span>Print Patient Bill</span>
+                </button>
+              )}
               <button 
                 onClick={() => {
                   alert('Direct Thermal Printer ZPL Command Sent!');
@@ -636,8 +680,8 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered }
                 }}
                 className="flex items-center space-x-2 bg-slate-900 text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:bg-slate-800 cursor-pointer"
               >
-                <Printer className="h-4 w-4" />
-                <span>Print Sticker (Thermal)</span>
+                <QrCode className="h-4 w-4" />
+                <span>Print Barcode Sticker</span>
               </button>
               <button 
                 onClick={handleCloseModal}

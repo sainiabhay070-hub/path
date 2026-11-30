@@ -75,6 +75,14 @@ export default function App() {
   const [orders, setOrders] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [techQueueFilter, setTechQueueFilter] = useState<'pending' | 'all'>('pending');
+  const [doctorQueueFilter, setDoctorQueueFilter] = useState<'pending' | 'all'>('pending');
+
+  const getFriendlyStatus = (status: string) => {
+    if (status === 'APPROVED' || status === 'COMPLETED') return 'Verified & Ready';
+    if (status === 'IN_LAB' || status === 'PENDING_APPROVAL') return 'Ready for Doctor';
+    return 'Waiting Readings';
+  };
 
   // Real Lab Settings loaded from Neon PostgreSQL Tenant Table
   const [labSettings, setLabSettings] = useState({
@@ -311,8 +319,8 @@ export default function App() {
                 <FlaskConical className="h-6 w-6 text-white" />
               </div>
               <div className="min-w-0">
-                <h1 className="font-bold text-lg tracking-wide text-white truncate">PLMS SaaS</h1>
-                <p className="text-xs text-blue-400 font-medium truncate">Digital Pathology v1.0</p>
+                <h1 className="font-bold text-lg tracking-wide text-white truncate">PathoCare</h1>
+                <p className="text-xs text-blue-400 font-medium truncate">Pathology Lab Manager</p>
               </div>
             </div>
             <button
@@ -326,17 +334,17 @@ export default function App() {
 
           <nav className="p-3 space-y-1.5 flex-1 overflow-y-auto">
             {[
-              { id: 'dashboard', label: 'Dashboard', icon: Activity },
-              { id: 'patients', label: 'Patients & Orders', icon: Users },
-              { id: 'samples', label: 'Sample & Barcodes', icon: QrCode },
-              { id: 'technician', label: 'Technician Entry', icon: FlaskConical },
-              { id: 'pathologist', label: 'Doctor Approval', icon: FileCheck },
-              { id: 'ai-assistant', label: 'AI Clinical Assistant', icon: Sparkles },
-              { id: 'inventory', label: 'Reagents & Stock', icon: Package },
-              { id: 'doctors', label: 'Doctor Incentives', icon: Stethoscope },
-              { id: 'billing', label: 'Billing & Invoices', icon: CreditCard },
-              { id: 'staff', label: 'Employee Management', icon: ShieldCheck },
-              { id: 'settings', label: 'Lab Settings', icon: Settings },
+              { id: 'dashboard', label: "Today's Desk", icon: Activity },
+              { id: 'patients', label: 'Patients List', icon: Users },
+              { id: 'samples', label: 'Sample Barcodes', icon: QrCode },
+              { id: 'technician', label: 'Enter Test Values', icon: FlaskConical },
+              { id: 'pathologist', label: 'Doctor Sign & PDF', icon: FileCheck },
+              { id: 'ai-assistant', label: 'AI Report Helper', icon: Sparkles },
+              { id: 'inventory', label: 'Lab Stock / Vials', icon: Package },
+              { id: 'doctors', label: 'Doctor Commission', icon: Stethoscope },
+              { id: 'billing', label: 'Bills & Receipts', icon: CreditCard },
+              { id: 'staff', label: 'Staff & Payroll', icon: ShieldCheck },
+              { id: 'settings', label: 'Lab Name & Setup', icon: Settings },
             ]
               .filter(item => (currentUser.allowedTabs || []).includes(item.id))
               .map((item) => {
@@ -368,8 +376,8 @@ export default function App() {
           <div className="flex items-center space-x-3">
             <Building2 className="h-8 w-8 text-slate-400 shrink-0" />
             <div className="overflow-hidden min-w-0">
-              <p className="text-xs font-semibold text-white truncate">{labSettings.labName || 'PLMS SaaS Lab'}</p>
-              <p className="text-[10px] text-emerald-400 font-medium">● Cloud DB Live</p>
+              <p className="text-xs font-semibold text-white truncate">{labSettings.labName || 'Pathology Lab'}</p>
+              <p className="text-[10px] text-emerald-400 font-medium">● All Data Synced</p>
             </div>
           </div>
         </div>
@@ -389,17 +397,17 @@ export default function App() {
               <Menu className="h-5 w-5" />
             </button>
             <h2 className="text-sm sm:text-base lg:text-lg font-bold text-slate-800 capitalize truncate">
-              {selectedOrderForEntry ? 'Result Entry' : (
-                activeTab === 'dashboard' ? 'Overview Dashboard' :
-                activeTab === 'patients' ? 'Patient Management' :
+              {selectedOrderForEntry ? 'Enter Test Values' : (
+                activeTab === 'dashboard' ? "Today's Lab Desk" :
+                activeTab === 'patients' ? 'Registered Patients' :
                 activeTab === 'samples' ? 'Sample & Barcodes' :
-                activeTab === 'technician' ? 'Technician Worklist' :
-                activeTab === 'pathologist' ? 'Pathologist Queue' :
-                activeTab === 'ai-assistant' ? 'Gemini AI Assistant' :
-                activeTab === 'inventory' ? 'Reagents & Stock' :
+                activeTab === 'technician' ? 'Enter Test Values' :
+                activeTab === 'pathologist' ? 'Doctor Sign & PDF' :
+                activeTab === 'ai-assistant' ? 'AI Report Helper' :
+                activeTab === 'inventory' ? 'Lab Stock / Vials' :
                 activeTab === 'doctors' ? 'Doctor Commissions' :
-                activeTab === 'billing' ? 'Billing & Receipts' : 
-                activeTab === 'staff' ? 'Employee HR' : 'Lab Configuration'
+                activeTab === 'billing' ? 'Bills & Receipts' : 
+                activeTab === 'staff' ? 'Staff & Payroll' : 'Lab Name & Setup'
               )}
             </h2>
             <span className="hidden 2xl:inline-block px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
@@ -408,7 +416,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center space-x-2 shrink-0">
-            <div className="relative hidden md:block">
+            <div className="relative hidden lg:block">
               <Search className="h-4 w-4 absolute left-2.5 top-2.5 text-slate-400" />
               <input 
                 type="text" 
@@ -502,7 +510,7 @@ export default function App() {
           
           {/* Mobile Search Bar */}
           {!selectedOrderForEntry && (
-            <div className="md:hidden relative">
+            <div className="lg:hidden relative">
               <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-400" />
               <input
                 type="text"
@@ -536,70 +544,104 @@ export default function App() {
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h3 className="text-lg font-bold text-slate-800">Daily Operations</h3>
-                      <p className="text-xs text-slate-500">Manage patient queue, sample collection and test verifications</p>
+                      <h3 className="text-lg font-bold text-slate-800">Daily Lab Workflow</h3>
+                      <p className="text-xs text-slate-500">Follow Steps 1 to 4 below — register patient, enter values, doctor signs &amp; prints PDF</p>
                     </div>
                     <div className="flex flex-wrap gap-2 sm:gap-3">
-                      {orders.length > 0 && (
+                      {orders.length > 0 && (currentUser.role === 'LAB_ADMIN' || currentUser.role === 'SUPER_ADMIN') && (
                         <button 
                           onClick={handleResetDatabase}
-                          title="Wipe all test records to start empty"
+                          title="Reset all test records to start empty"
                           className="flex items-center space-x-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          <span>Clear All Data</span>
+                          <span>Reset Test Data</span>
                         </button>
                       )}
                       <button 
-                        onClick={() => setActiveTab('samples')}
-                        className="flex items-center space-x-2 bg-slate-900 text-white px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium hover:bg-slate-800 transition cursor-pointer"
-                      >
-                        <QrCode className="h-4 w-4" />
-                        <span>Quick Barcode Station</span>
-                      </button>
-                      <button 
                         onClick={() => setIsModalOpen(true)}
-                        className="flex items-center space-x-2 bg-blue-600 text-white px-3.5 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium hover:bg-blue-700 shadow-md shadow-blue-500/20 transition cursor-pointer"
+                        className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-xs sm:text-sm font-bold hover:bg-blue-700 shadow-md shadow-blue-500/20 transition cursor-pointer"
                       >
                         <PlusCircle className="h-4 w-4" />
-                        <span>New Patient Registration</span>
+                        <span>+ New Patient &amp; Bill</span>
                       </button>
                     </div>
                   </div>
 
-                  {/* DYNAMIC KPI STATS CARDS */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-                    {[
-                      { title: "Today's Registrations", value: orders.length.toString(), change: "Registered patients", icon: Users, color: "text-blue-600", bg: "bg-blue-50" },
-                      { title: "Samples in Queue", value: orders.filter(o => o.status === 'SAMPLE_COLLECTED').length.toString(), change: "Pending processing", icon: Clock, color: "text-amber-600", bg: "bg-amber-50" },
-                      { title: "Awaiting Doctor Approval", value: orders.filter(o => o.status === 'PENDING_APPROVAL').length.toString(), change: "Review required", icon: Stethoscope, color: "text-rose-600", bg: "bg-rose-50" },
-                      { title: "Reports Completed", value: orders.filter(o => o.status === 'APPROVED' || o.status === 'COMPLETED').length.toString(), change: "100% verified", icon: CheckCircle2, color: "text-emerald-600", bg: "bg-emerald-50" },
-                    ].map((card, idx) => {
-                      const Icon = card.icon;
-                      return (
-                        <div key={idx} className="bg-white p-5 rounded-xl border border-slate-200/80 shadow-sm flex items-center justify-between">
-                          <div>
-                            <p className="text-xs font-medium text-slate-500">{card.title}</p>
-                            <h4 className="text-2xl font-bold text-slate-800 mt-1">{card.value}</h4>
-                            <p className="text-[11px] text-slate-400 mt-1">{card.change}</p>
-                          </div>
-                          <div className={`p-3 rounded-xl ${card.bg} ${card.color}`}>
-                            <Icon className="h-6 w-6" />
-                          </div>
-                        </div>
-                      );
-                    })}
+                  {/* SIMPLE 4-STEP PATHOLOGY FLOW CARDS */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setIsModalOpen(true)}
+                      className="bg-white p-4 rounded-xl border-2 border-blue-100 hover:border-blue-400 shadow-sm flex items-center justify-between text-left transition cursor-pointer group"
+                    >
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600">Step 1 • Reception</span>
+                        <h4 className="text-sm font-bold text-slate-900 mt-0.5">Register &amp; Bill</h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">{orders.length} patients today</p>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition shrink-0">
+                        <PlusCircle className="h-5 w-5" />
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('samples')}
+                      className="bg-white p-4 rounded-xl border border-slate-200 hover:border-purple-300 shadow-sm flex items-center justify-between text-left transition cursor-pointer group"
+                    >
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600">Step 2 • Sample Vial</span>
+                        <h4 className="text-sm font-bold text-slate-900 mt-0.5">Collect Sample</h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">{orders.filter(o => o.status === 'SAMPLE_COLLECTED').length} waiting lab readings</p>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-amber-50 text-amber-600 shrink-0">
+                        <QrCode className="h-5 w-5" />
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('technician')}
+                      className="bg-white p-4 rounded-xl border border-slate-200 hover:border-purple-400 shadow-sm flex items-center justify-between text-left transition cursor-pointer group"
+                    >
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-purple-600">Step 3 • Lab Tech</span>
+                        <h4 className="text-sm font-bold text-slate-900 mt-0.5">Enter Test Values</h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">Auto-next cursor • No Enter key</p>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-purple-50 text-purple-600 shrink-0">
+                        <FlaskConical className="h-5 w-5" />
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('pathologist')}
+                      className="bg-white p-4 rounded-xl border border-slate-200 hover:border-emerald-400 shadow-sm flex items-center justify-between text-left transition cursor-pointer group"
+                    >
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600">Step 4 • Doctor</span>
+                        <h4 className="text-sm font-bold text-slate-900 mt-0.5">Sign &amp; Print PDF</h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {orders.filter(o => o.status === 'IN_LAB' || o.status === 'PENDING_APPROVAL').length} ready to sign • {orders.filter(o => o.status === 'APPROVED' || o.status === 'COMPLETED').length} ready PDF
+                        </p>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-600 shrink-0">
+                        <CheckCircle2 className="h-5 w-5" />
+                      </div>
+                    </button>
                   </div>
 
                   {/* ACTIVE ORDERS TABLE */}
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
                     <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h4 className="font-bold text-slate-800 text-sm">Recent Test Orders</h4>
-                        <p className="text-xs text-slate-400">Real-time status of incoming lab orders</p>
+                        <h4 className="font-bold text-slate-800 text-sm">Today's Patient Queue (Click Button for Next Step)</h4>
+                        <p className="text-xs text-slate-400">Each patient shows the exact next action button (Enter Values → Doctor Sign → Print PDF)</p>
                       </div>
                       <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full shrink-0">
-                        {orders.length} Active Orders
+                        {orders.length} Total Orders
                       </span>
                     </div>
 
@@ -607,23 +649,28 @@ export default function App() {
                       <div className="py-12 text-center text-slate-400">
                         <Inbox className="h-10 w-10 mx-auto text-slate-300 mb-2" />
                         <p className="font-semibold text-slate-600 text-sm">No Patients Registered Yet</p>
-                        <p className="text-xs text-slate-400 mt-0.5">Click "New Patient Registration" button above to add your first patient.</p>
+                        <p className="text-xs text-slate-400 mt-0.5">Click "+ New Patient & Bill" button above to add your first patient.</p>
                       </div>
                     ) : (
                       <div className="overflow-x-auto">
-                        <table className="w-full min-w-[700px] text-left text-sm text-slate-600">
+                        <table className="w-full min-w-[740px] text-left text-sm text-slate-600">
                           <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b border-slate-200">
                             <tr>
                               <th className="py-3 px-4">Order ID</th>
                               <th className="py-3 px-4">Patient Name</th>
                               <th className="py-3 px-4">Tests Ordered</th>
                               <th className="py-3 px-4">Barcode</th>
-                              <th className="py-3 px-4">Status</th>
-                              <th className="py-3 px-4">Action</th>
+                              <th className="py-3 px-4">Current Stage</th>
+                              <th className="py-3 px-4">Next Step Action</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {displayedOrders.map((row) => (
+                            {displayedOrders.map((row) => {
+                              const isApproved = row.status === 'APPROVED' || row.status === 'COMPLETED';
+                              const isReadyForDoc = row.status === 'IN_LAB' || row.status === 'PENDING_APPROVAL';
+                              const canSign = currentUser.role === 'PATHOLOGIST' || currentUser.role === 'LAB_ADMIN' || currentUser.role === 'SUPER_ADMIN';
+
+                              return (
                               <tr key={row.id} className="hover:bg-slate-50/70 transition">
                                 <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">{row.id}</td>
                                 <td className="py-3 px-4 font-medium text-slate-700">{row.patient}</td>
@@ -631,28 +678,72 @@ export default function App() {
                                 <td className="py-3 px-4 font-mono text-xs text-blue-600 font-semibold whitespace-nowrap">{row.barcode}</td>
                                 <td className="py-3 px-4">
                                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap ${row.badge}`}>
-                                    {row.status.replace('_', ' ')}
+                                    {getFriendlyStatus(row.status)}
                                   </span>
                                 </td>
                                 <td className="py-3 px-4">
                                   <div className="flex items-center space-x-2 whitespace-nowrap">
-                                    <button 
-                                      onClick={() => setSelectedOrderForEntry(row)}
-                                      className="text-xs font-semibold text-purple-600 hover:text-purple-800 bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-md transition cursor-pointer"
+                                    {isApproved ? (
+                                      <>
+                                        <button
+                                          onClick={() => setSelectedOrderForReport(row)}
+                                          className="text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 rounded-md transition cursor-pointer flex items-center space-x-1 shadow-xs"
+                                        >
+                                          <FileText className="h-3.5 w-3.5" />
+                                          <span>Print PDF</span>
+                                        </button>
+                                        <button
+                                          onClick={() => setSelectedOrderForWhatsApp(row)}
+                                          className="text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 rounded-md border border-emerald-200 transition cursor-pointer"
+                                          title="Send report on WhatsApp / SMS"
+                                        >
+                                          WhatsApp
+                                        </button>
+                                      </>
+                                    ) : isReadyForDoc ? (
+                                      <>
+                                        {canSign ? (
+                                          <button
+                                            onClick={() => handleApproveReport(row.id)}
+                                            className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 px-3 py-1.5 rounded-md transition cursor-pointer flex items-center space-x-1 shadow-xs"
+                                          >
+                                            <FileCheck className="h-3.5 w-3.5" />
+                                            <span>Sign &amp; Approve</span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            onClick={() => setSelectedOrderForEntry(row)}
+                                            className="text-xs font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 px-2.5 py-1.5 rounded-md transition cursor-pointer"
+                                          >
+                                            Edit Values
+                                          </button>
+                                        )}
+                                        <button
+                                          onClick={() => setSelectedOrderForReport(row)}
+                                          className="text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-md transition cursor-pointer"
+                                        >
+                                          Preview
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button 
+                                        onClick={() => setSelectedOrderForEntry(row)}
+                                        className="text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 px-3 py-1.5 rounded-md transition cursor-pointer shadow-xs"
+                                      >
+                                        Enter Values →
+                                      </button>
+                                    )}
+                                    <button
+                                      onClick={() => setSelectedOrderForReceipt(row)}
+                                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2 py-1.5 rounded-md transition cursor-pointer"
+                                      title="Print Patient Receipt"
                                     >
-                                      Enter Results
-                                    </button>
-                                    <button 
-                                      onClick={() => setSelectedOrderForReport(row)}
-                                      className="text-xs font-semibold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-md transition cursor-pointer flex items-center space-x-1"
-                                    >
-                                      <FileText className="h-3 w-3" />
-                                      <span>PDF</span>
+                                      Bill
                                     </button>
                                   </div>
                                 </td>
                               </tr>
-                            ))}
+                            );})}
                           </tbody>
                         </table>
                       </div>
@@ -766,19 +857,59 @@ export default function App() {
               )}
 
               {/* TAB 4: TECHNICIAN ENTRY LIST */}
-              {activeTab === 'technician' && (
+              {activeTab === 'technician' && (() => {
+                const pendingTech = displayedOrders.filter(o => o.status !== 'APPROVED' && o.status !== 'COMPLETED');
+                const visibleTechOrders = techQueueFilter === 'pending' ? pendingTech : displayedOrders;
+                return (
                 <div className="space-y-4">
-                  <div>
-                    <h3 className="text-lg font-bold text-slate-800">Technician Result Entry Queue</h3>
-                    <p className="text-xs text-slate-500">Select an order below to enter laboratory observations & machine readings</p>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-lg font-bold text-slate-800">Enter Test Values Queue</h3>
+                      <p className="text-xs text-slate-500">Click "Enter Readings" — cursor automatically jumps between test boxes</p>
+                    </div>
+                    <div className="flex items-center space-x-1.5 bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
+                      <button
+                        type="button"
+                        onClick={() => setTechQueueFilter('pending')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          techQueueFilter === 'pending' ? 'bg-purple-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Pending ({pendingTech.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTechQueueFilter('all')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          techQueueFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        All Orders ({displayedOrders.length})
+                      </button>
+                    </div>
                   </div>
 
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                    {orders.length === 0 ? (
-                      <div className="py-12 text-center text-slate-400">
-                        <FlaskConical className="h-10 w-10 mx-auto text-slate-300 mb-2" />
-                        <p className="font-semibold text-slate-600 text-sm">No Orders Awaiting Results</p>
-                        <p className="text-xs text-slate-400 mt-0.5">Book a test order to start entering laboratory observations.</p>
+                    {visibleTechOrders.length === 0 ? (
+                      <div className="py-12 text-center text-slate-400 space-y-2">
+                        <FlaskConical className="h-10 w-10 mx-auto text-slate-300 mb-1" />
+                        <p className="font-semibold text-slate-600 text-sm">
+                          {orders.length === 0 ? 'No Orders Awaiting Results' : 'All Pending Tests Entered!'}
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          {orders.length === 0
+                            ? 'Book a patient test order first to start entering lab values.'
+                            : 'Switch to "All Orders" to edit previously approved reports.'}
+                        </p>
+                        {orders.length > 0 && techQueueFilter === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => setTechQueueFilter('all')}
+                            className="mt-2 px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
+                          >
+                            Show All Orders ({displayedOrders.length})
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <div className="overflow-x-auto">
@@ -788,19 +919,23 @@ export default function App() {
                               <th className="py-3 px-4">Barcode</th>
                               <th className="py-3 px-4">Patient</th>
                               <th className="py-3 px-4">Test Assigned</th>
-                              <th className="py-3 px-4">Status</th>
+                              <th className="py-3 px-4">Stage</th>
                               <th className="py-3 px-4">Action</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {displayedOrders.map((o) => (
+                            {visibleTechOrders.map((o) => {
+                              const filledCount = Array.isArray(o.testResults)
+                                ? o.testResults.filter((r: any) => String(r.value || '').trim() !== '').length
+                                : 0;
+                              return (
                               <tr key={o.id} className="hover:bg-slate-50">
                                 <td className="py-3 px-4 font-mono font-bold text-purple-600 whitespace-nowrap">{o.barcode}</td>
                                 <td className="py-3 px-4 font-semibold text-slate-800">{o.patient}</td>
                                 <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{o.tests}</td>
                                 <td className="py-3 px-4">
                                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap ${o.badge}`}>
-                                    {o.status.replace('_', ' ')}
+                                    {getFriendlyStatus(o.status)}{filledCount > 0 ? ` (${filledCount} values)` : ''}
                                   </span>
                                 </td>
                                 <td className="py-3 px-4">
@@ -808,42 +943,89 @@ export default function App() {
                                     onClick={() => setSelectedOrderForEntry(o)}
                                     className="bg-purple-600 text-white px-3 py-1.5 rounded-md text-xs font-semibold hover:bg-purple-700 transition cursor-pointer whitespace-nowrap"
                                   >
-                                    Enter Observations →
+                                    {filledCount > 0 ? 'Review / Edit Values →' : 'Enter Readings →'}
                                   </button>
                                 </td>
                               </tr>
-                            ))}
+                            );})}
                           </tbody>
                         </table>
                       </div>
                     )}
                   </div>
                 </div>
-              )}
+              );})()}
 
               {/* TAB 5: PATHOLOGIST APPROVAL */}
-              {activeTab === 'pathologist' && (
+              {activeTab === 'pathologist' && (() => {
+                const pendingDoc = displayedOrders.filter(o => o.status !== 'APPROVED' && o.status !== 'COMPLETED');
+                const visibleDocOrders = doctorQueueFilter === 'pending' ? pendingDoc : displayedOrders;
+                return (
                 <div className="space-y-4">
-                  <div>
-                    <h3 className="text-lg font-bold text-slate-800">Pathologist Verification & Digital Signature</h3>
-                    <p className="text-xs text-slate-500">SOP Rule: No report can be released without Pathologist verification</p>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-lg font-bold text-slate-800">Doctor Sign-Off &amp; Final PDF</h3>
+                      <p className="text-xs text-slate-500">Doctor verifies entered values, clicks "Approve &amp; Sign", and downloads/prints PDF</p>
+                    </div>
+                    <div className="flex items-center space-x-1.5 bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
+                      <button
+                        type="button"
+                        onClick={() => setDoctorQueueFilter('pending')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          doctorQueueFilter === 'pending' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Pending Sign-Off ({pendingDoc.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDoctorQueueFilter('all')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          doctorQueueFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        All Reports ({displayedOrders.length})
+                      </button>
+                    </div>
                   </div>
 
-                  {orders.length === 0 ? (
-                    <div className="bg-white rounded-xl border border-slate-200 py-12 text-center text-slate-400">
-                      <FileCheck className="h-10 w-10 mx-auto text-slate-300 mb-2" />
-                      <p className="font-semibold text-slate-600 text-sm">No Reports Awaiting Verification</p>
-                      <p className="text-xs text-slate-400 mt-0.5">Approved and pending reports will appear here.</p>
+                  {visibleDocOrders.length === 0 ? (
+                    <div className="bg-white rounded-xl border border-slate-200 py-12 text-center text-slate-400 space-y-2">
+                      <FileCheck className="h-10 w-10 mx-auto text-slate-300 mb-1" />
+                      <p className="font-semibold text-slate-600 text-sm">
+                        {orders.length === 0 ? 'No Reports Awaiting Verification' : 'No Pending Sign-Off Reports!'}
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        {orders.length === 0
+                          ? 'Approved and pending reports will appear here.'
+                          : 'All pending reports are already verified. Click All Reports to download PDFs or send WhatsApp.'}
+                      </p>
+                      {orders.length > 0 && doctorQueueFilter === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => setDoctorQueueFilter('all')}
+                          className="mt-2 px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          View Verified PDFs ({displayedOrders.length})
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 gap-4">
-                      {displayedOrders.map((o) => (
+                      {visibleDocOrders.map((o) => {
+                        const filledCount = Array.isArray(o.testResults)
+                          ? o.testResults.filter((r: any) => String(r.value || '').trim() !== '').length
+                          : 0;
+                        return (
                         <div key={o.id} className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold text-slate-800 text-sm">{o.patient}</span>
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${o.badge}`}>
-                                {o.status.replace('_', ' ')}
+                                {getFriendlyStatus(o.status)}
+                              </span>
+                              <span className="text-[10px] font-semibold bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
+                                {filledCount} Values Entered
                               </span>
                             </div>
                             <p className="text-xs text-slate-600 mt-1 break-words">Tests: {o.tests} | Barcode: <span className="font-mono text-blue-600">{o.barcode}</span></p>
@@ -854,7 +1036,7 @@ export default function App() {
                               <>
                                 <span className="flex items-center space-x-1 text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-lg text-xs font-bold border border-emerald-200">
                                   <Check className="h-4 w-4" />
-                                  <span>Digitally Signed</span>
+                                  <span>Verified</span>
                                 </span>
                                 <button 
                                   onClick={() => setSelectedOrderForWhatsApp(o)}
@@ -871,7 +1053,7 @@ export default function App() {
                                 className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-xs font-bold hover:bg-emerald-700 shadow-md shadow-emerald-500/20 transition cursor-pointer flex items-center space-x-1.5"
                               >
                                 <FileCheck className="h-4 w-4" />
-                                <span>Approve & Sign Report</span>
+                                <span>Approve &amp; Sign Report</span>
                               </button>
                             )}
                             <button 
@@ -879,15 +1061,15 @@ export default function App() {
                               className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-lg text-xs font-bold shadow-md shadow-blue-500/20 transition cursor-pointer flex items-center space-x-1.5"
                             >
                               <FileText className="h-4 w-4" />
-                              <span>Preview Official PDF</span>
+                              <span>Print / PDF</span>
                             </button>
                           </div>
                         </div>
-                      ))}
+                      );})}
                     </div>
                   )}
                 </div>
-              )}
+              );})()}
 
               {/* TAB 5.5: AI CLINICAL ASSISTANT */}
               {activeTab === 'ai-assistant' && (
@@ -1095,6 +1277,7 @@ export default function App() {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         onPatientRegistered={handlePatientRegistered}
+        onPrintReceipt={(orderData) => setSelectedOrderForReceipt(orderData)}
       />
 
       {/* OFFICIAL MEDICAL REPORT MODAL (PDF PREVIEW & DOWNLOAD) */}
