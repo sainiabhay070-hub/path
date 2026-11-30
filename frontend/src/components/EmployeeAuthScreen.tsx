@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
 import {
-  ShieldCheck,
   Lock,
   Mail,
   Eye,
@@ -11,7 +10,6 @@ import {
   FlaskConical,
   Stethoscope,
   Users,
-  Building2,
   Syringe,
   AlertCircle,
   CheckCircle2,
@@ -33,49 +31,6 @@ interface EmployeeAuthScreenProps {
   onAuthenticated: (user: StaffUser) => void;
   sessionNotice?: string;
 }
-
-const DEMO_ACCOUNTS = [
-  {
-    label: 'Lab Admin / HR Manager',
-    name: 'Admin Manager',
-    email: 'admin@citypathlab.com',
-    pass: 'admin@123',
-    role: 'LAB_ADMIN',
-    desc: 'Employee Management, Payroll, Settings & Full Lab',
-    icon: Building2,
-    accent: 'border-slate-300 bg-slate-800/60 hover:bg-slate-800 text-white'
-  },
-  {
-    label: 'Doctor / Pathologist',
-    name: 'Dr. Rajesh Pathak',
-    email: 'pathologist@citypathlab.com',
-    pass: 'path@123',
-    role: 'PATHOLOGIST',
-    desc: 'Verify Reports, AI Diagnosis & Digital Sign-Off',
-    icon: Stethoscope,
-    accent: 'border-emerald-500/30 bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-100'
-  },
-  {
-    label: 'Lab Technician',
-    name: 'Sunil Verma',
-    email: 'tech@citypathlab.com',
-    pass: 'tech@123',
-    role: 'TECHNICIAN',
-    desc: 'Sample Processing, Test Results Entry & Reagents',
-    icon: FlaskConical,
-    accent: 'border-purple-500/30 bg-purple-950/50 hover:bg-purple-900/60 text-purple-100'
-  },
-  {
-    label: 'Receptionist',
-    name: 'Pooja Sharma',
-    email: 'reception@citypathlab.com',
-    pass: 'rec@123',
-    role: 'RECEPTIONIST',
-    desc: 'Patient Registration, Barcodes, Billing & WhatsApp',
-    icon: Users,
-    accent: 'border-blue-500/30 bg-blue-950/50 hover:bg-blue-900/60 text-blue-100'
-  }
-];
 
 export default function EmployeeAuthScreen({
   onAuthenticated,
@@ -136,13 +91,6 @@ export default function EmployeeAuthScreen({
     await performLogin(email, password);
   };
 
-  const handleDemoQuickSignIn = async (demoEmail: string, demoPass: string) => {
-    setMode('login');
-    setEmail(demoEmail);
-    setPassword(demoPass);
-    await performLogin(demoEmail, demoPass);
-  };
-
   const handleRolePreset = (role: 'PATHOLOGIST' | 'TECHNICIAN' | 'RECEPTIONIST' | 'PHLEBOTOMIST') => {
     setRegRole(role);
     if (role === 'PATHOLOGIST') {
@@ -185,7 +133,7 @@ export default function EmployeeAuthScreen({
         role: regRole,
         designation: regDesignation.trim(),
         department: regDepartment.trim(),
-        phone: regPhone.trim() || '+91 9800000000',
+        phone: regPhone.trim() || undefined,
         shift: regShift,
         signatureUrl:
           regRole === 'PATHOLOGIST'
@@ -223,80 +171,8 @@ export default function EmployeeAuthScreen({
 
   return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 sm:p-6">
-      <div className="max-w-5xl w-full bg-white rounded-3xl shadow-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 border border-slate-800">
-        
-        {/* LEFT PANEL: BRANDING, SECURITY & DEMO CREDENTIALS */}
-        <div className="lg:col-span-5 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white p-7 flex flex-col justify-between">
-          <div className="space-y-6">
-            <div className="flex items-center space-x-3">
-              <div className="p-3 bg-blue-600 rounded-2xl shadow-lg shadow-blue-500/30">
-                <FlaskConical className="h-7 w-7 text-white" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold tracking-tight">City Care Pathology</h1>
-                <p className="text-xs text-blue-300 font-medium">Employee Management &amp; LIMS Auth Portal</p>
-              </div>
-            </div>
-
-            <div className="bg-slate-900/70 border border-slate-700/80 rounded-2xl p-4 space-y-2">
-              <div className="flex items-center space-x-2 text-emerald-400 text-xs font-bold">
-                <ShieldCheck className="h-4 w-4" />
-                <span>Authenticated Employee Access Required</span>
-              </div>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Patient data, reports, and HR records are protected by HMAC-SHA256 cryptographic tokens, PBKDF2 password verification, and strict Role-Based Access Control (RBAC).
-              </p>
-            </div>
-
-            <div className="space-y-2.5">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                ⚡ 1-Click Authenticated Demo Sign-In
-              </p>
-              <div className="space-y-2">
-                {DEMO_ACCOUNTS.map((acc) => {
-                  const Icon = acc.icon;
-                  return (
-                    <button
-                      key={acc.email}
-                      type="button"
-                      disabled={isLoggingIn}
-                      onClick={() => handleDemoQuickSignIn(acc.email, acc.pass)}
-                      className={`w-full p-3 rounded-xl border text-left transition cursor-pointer flex items-center justify-between group ${acc.accent}`}
-                    >
-                      <div className="flex items-center space-x-3 min-w-0">
-                        <Icon className="h-4 w-4 shrink-0 opacity-90" />
-                        <div className="min-w-0">
-                          <div className="flex items-center space-x-2">
-                            <p className="text-xs font-bold truncate">{acc.name}</p>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/10 font-mono">
-                              {acc.role}
-                            </span>
-                          </div>
-                          <p className="text-[10px] opacity-75 truncate">{acc.desc}</p>
-                          <p className="text-[10px] font-mono opacity-60 mt-0.5">
-                            {acc.email} &bull; {acc.pass}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-xs font-bold opacity-80 group-hover:translate-x-0.5 transition shrink-0 ml-2">
-                        Login →
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-6 mt-6 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
-            <span>● Neon Cloud PostgreSQL</span>
-            <span>● Audit Trail Active</span>
-          </div>
-        </div>
-
-        {/* RIGHT PANEL: LOGIN & NEW EMPLOYEE REGISTRATION */}
-        <div className="lg:col-span-7 p-6 sm:p-8 bg-slate-50 flex flex-col justify-center">
-          <div className="flex border border-slate-200 bg-white rounded-xl p-1 mb-6 shadow-sm">
+      <div className="max-w-lg w-full bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200 p-6 sm:p-8 flex flex-col justify-center">
+          <div className="flex border border-slate-200 bg-slate-50 rounded-xl p-1 mb-6 shadow-sm">
             <button
               type="button"
               onClick={() => setMode('login')}
@@ -350,7 +226,7 @@ export default function EmployeeAuthScreen({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="e.g. admin@citypathlab.com"
+                    placeholder="Enter your employee email"
                     className="w-full pl-10 pr-3 py-2.5 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
                   />
                 </div>
@@ -582,7 +458,6 @@ export default function EmployeeAuthScreen({
               </button>
             </form>
           )}
-        </div>
       </div>
     </div>
   );
