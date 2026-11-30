@@ -132,17 +132,18 @@ const INITIAL_ITEMS: InventoryItem[] = [
 ];
 
 class InventoryService {
-  private initialized = false;
+  private seededTenants = new Set<string>();
 
-  private async ensureInitialized() {
-    if (this.initialized) return;
+  public async ensureInitialized(tenantId: string) {
+    if (!tenantId || this.seededTenants.has(tenantId)) return;
     try {
-      const count = await prisma.inventoryItemRecord.count();
+      const count = await prisma.inventoryItemRecord.count({ where: { tenantId } });
       if (count === 0) {
         let seedItems = INITIAL_ITEMS;
         let seedLogs: InventoryLog[] = [];
 
-        if (fs.existsSync(LEGACY_DATA_FILE)) {
+        const totalGlobal = await prisma.inventoryItemRecord.count();
+        if (totalGlobal === 0 && fs.existsSync(LEGACY_DATA_FILE)) {
           try {
             const parsed = JSON.parse(fs.readFileSync(LEGACY_DATA_FILE, 'utf8'));
             if (Array.isArray(parsed.items) && parsed.items.length > 0) seedItems = parsed.items;
@@ -150,34 +151,43 @@ class InventoryService {
           } catch {}
         }
 
-        await prisma.inventoryItemRecord.createMany({ data: seedItems, skipDuplicates: true });
-        if (seedLogs.length > 0) {
-          await prisma.inventoryLogRecord.createMany({ data: seedLogs.slice(0, 50), skipDuplicates: true });
+        const prefix = tenantId.slice(0, 8);
+        await prisma.inventoryItemRecord.createMany({
+          data: seedItems.map((i) => ({
+            ...i,
+            id: `${prefix}-${i.code.toLowerCase()}`,
+            tenantId
+          })),
+          skipDuplicates: true
+        });
+        if (seedLogs.length > 0 && totalGlobal === 0) {
+          await prisma.inventoryLogRecord.createMany({
+            data: seedLogs.slice(0, 50).map((l) => ({ ...l, tenantId })),
+            skipDuplicates: true
+          });
         }
-        console.log('☁️ Inventory catalog & logs synchronized to Neon Cloud PostgreSQL!');
       }
-      this.initialized = true;
+      this.seededTenants.add(tenantId);
     } catch (e) {
       console.log('Inventory init note:', e);
     }
   }
 
-  public async getInventory(): Promise<InventoryState> {
-    await this.ensureInitialized();
+  public async getInventory(tenantId: string): Promise<InventoryState> {
+    await this.ensureInitialized(tenantId);
     const [items, logs] = await Promise.all([
-      prisma.inventoryItemRecord.findMany({ orderBy: { id: 'asc' } }),
-      prisma.inventoryLogRecord.findMany({ orderBy: { createdAt: 'desc' }, take: 50 })
+      prisma.inventoryItemRecord.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }),
+      prisma.inventoryLogRecord.findMany({ where: { tenantId }, orderBy: { createdAt: 'desc' }, take: 50 })
     ]);
     return { items, logs };
   }
 
-  public async deductForOrder(orderNumber: string, patientName: string, testsList: any[]) {
-    await this.ensureInitialized();
-    const items = await prisma.inventoryItemRecord.findMany();
-    const itemById = new Map(items.map((i) => [i.id, i]));
+  public async deductForOrder(tenantId: string, orderNumber: string, patientName: string, testsList: any[]) {
+    await this.ensureInitialized(tenantId);
+    const items = await prisma.inventoryItemRecord.findMany({ where: { tenantId } });
+    const itemByCode = new Map(items.map((i) => [i.code.toUpperCase(), i]));
     const deducted: string[] = [];
-    const vialsUsed = new Set<string>();
-    const kitsUsed = new Set<string>();
+    const codesUsed = new Set<string>();
 
     (testsList || []).forEach((t) => {
       const name = String(t.name || '').toLowerCase();
@@ -185,40 +195,39 @@ class InventoryService {
       const cat = String(t.category || '').toLowerCase();
 
       if (vial.includes('purple') || name.includes('cbc') || name.includes('hb') || name.includes('hba1c')) {
-        vialsUsed.add('inv-1');
+        codesUsed.add('VIAL-EDTA');
       }
       if (vial.includes('yellow') || vial.includes('sst') || vial.includes('red')) {
-        vialsUsed.add('inv-2');
+        codesUsed.add('VIAL-SST');
       }
       if (vial.includes('grey') || name.includes('glucose') || name.includes('sugar')) {
-        vialsUsed.add('inv-3');
+        codesUsed.add('VIAL-GREY');
       }
       if (vial.includes('cup') || cat.includes('clinical') || name.includes('urine') || name.includes('stool')) {
-        vialsUsed.add('inv-7');
+        codesUsed.add('CON-URINE');
       }
 
       if (cat.includes('hematology') || name.includes('cbc') || name.includes('hb')) {
-        kitsUsed.add('inv-4');
+        codesUsed.add('KIT-CBC');
       }
       if (cat.includes('biochem') || name.includes('lft') || name.includes('kft') || name.includes('lipid')) {
-        kitsUsed.add('inv-5');
+        codesUsed.add('KIT-BIO');
       }
       if (cat.includes('thyroid') || name.includes('tsh') || name.includes('vitamin')) {
-        kitsUsed.add('inv-6');
+        codesUsed.add('KIT-THYROID');
       }
       if (cat.includes('serology') || name.includes('dengue') || name.includes('widal') || name.includes('hiv')) {
-        kitsUsed.add('inv-8');
+        codesUsed.add('KIT-SERO');
       }
     });
 
     const nowTime = new Date().toLocaleTimeString();
-    const allIds = [...vialsUsed, ...kitsUsed];
 
-    for (const id of allIds) {
-      const item = itemById.get(id);
+    for (const code of codesUsed) {
+      const item = itemByCode.get(code);
       if (item && item.currentStock > 0) {
         await prisma.inventoryItemRecord.update({
-          where: { id },
+          where: { id: item.id },
           data: {
             currentStock: { decrement: 1 },
             lastUpdated: nowTime
@@ -232,6 +241,7 @@ class InventoryService {
       await prisma.inventoryLogRecord.create({
         data: {
           id: `LOG-${Date.now()}-${crypto.randomInt(100, 999)}`,
+          tenantId,
           orderNumber,
           patientName,
           action: 'AUTO_DEDUCT',
@@ -241,18 +251,18 @@ class InventoryService {
       });
     }
 
-    const updatedItems = await prisma.inventoryItemRecord.findMany({ orderBy: { id: 'asc' } });
+    const updatedItems = await prisma.inventoryItemRecord.findMany({ where: { tenantId }, orderBy: { id: 'asc' } });
     return { deducted, items: updatedItems };
   }
 
-  public async refillStock(itemId: string, quantity: number) {
-    await this.ensureInitialized();
-    const existing = await prisma.inventoryItemRecord.findUnique({ where: { id: itemId } });
+  public async refillStock(tenantId: string, itemId: string, quantity: number) {
+    await this.ensureInitialized(tenantId);
+    const existing = await prisma.inventoryItemRecord.findFirst({ where: { id: itemId, tenantId } });
     if (!existing) return null;
 
     const nowTime = new Date().toLocaleTimeString();
     const updated = await prisma.inventoryItemRecord.update({
-      where: { id: itemId },
+      where: { id: existing.id },
       data: {
         currentStock: { increment: quantity },
         lastUpdated: nowTime
@@ -262,6 +272,7 @@ class InventoryService {
     await prisma.inventoryLogRecord.create({
       data: {
         id: `LOG-${Date.now()}-${crypto.randomInt(100, 999)}`,
+        tenantId,
         orderNumber: 'RESTOCK',
         patientName: 'Lab Store Admin',
         action: 'MANUAL_REFILL',
@@ -273,13 +284,22 @@ class InventoryService {
     return updated;
   }
 
-  public async resetInventory() {
-    await prisma.inventoryLogRecord.deleteMany({});
-    await prisma.inventoryItemRecord.deleteMany({});
+  public async resetInventory(tenantId: string) {
+    await prisma.inventoryLogRecord.deleteMany({ where: { tenantId } });
+    await prisma.inventoryItemRecord.deleteMany({ where: { tenantId } });
+    this.seededTenants.delete(tenantId);
     const nowTime = new Date().toLocaleTimeString();
+    const prefix = tenantId.slice(0, 8);
     await prisma.inventoryItemRecord.createMany({
-      data: INITIAL_ITEMS.map((i) => ({ ...i, lastUpdated: nowTime }))
+      data: INITIAL_ITEMS.map((i) => ({
+        ...i,
+        id: `${prefix}-${i.code.toLowerCase()}`,
+        tenantId,
+        lastUpdated: nowTime
+      })),
+      skipDuplicates: true
     });
+    this.seededTenants.add(tenantId);
   }
 }
 

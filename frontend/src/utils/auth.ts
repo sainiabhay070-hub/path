@@ -21,8 +21,31 @@ export type EmployeeRole =
 
 export type AttendanceStatus = 'ON_DUTY' | 'ON_LEAVE' | 'OFF_SHIFT';
 
+export interface TenantSummary {
+  id: string;
+  labCode: string;
+  labName: string;
+  email: string;
+  phone: string;
+  licenseNo?: string;
+  address?: string;
+  logoUrl?: string | null;
+  isPlatformTenant?: boolean;
+  isActive: boolean;
+  enableDoctorCommission: boolean;
+  allowTechReportApproval: boolean;
+  subscriptionPlan: string;
+  subscriptionStatus: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED';
+  planExpiresAt?: string | null;
+  daysRemaining: number;
+  isPlanActive: boolean;
+  walletBalance: number;
+}
+
 export interface StaffUser {
   id: string;
+  tenantId?: string | null;
+  tenant?: TenantSummary;
   name: string;
   role: EmployeeRole;
   email: string;
@@ -114,11 +137,19 @@ export function getRoleTheme(role: string): {
         icon: Syringe,
         allowedTabs: ['dashboard', 'patients', 'samples', 'ai-assistant']
       };
-    case 'LAB_ADMIN':
     case 'SUPER_ADMIN':
+      return {
+        label: 'SaaS Super Admin',
+        title: 'Platform Owner & Multi-Lab Director',
+        color: 'bg-indigo-700',
+        badge: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+        icon: Building2,
+        allowedTabs: ['super-admin']
+      };
+    case 'LAB_ADMIN':
     default:
       return {
-        label: role === 'SUPER_ADMIN' ? 'Super Admin' : 'Lab Admin / HR',
+        label: 'Lab Owner / Admin',
         title: 'Laboratory Director / HR Manager',
         color: 'bg-slate-900',
         badge: 'bg-slate-100 text-slate-800 border-slate-300',
@@ -134,6 +165,7 @@ export function getRoleTheme(role: string): {
           'doctors',
           'billing',
           'staff',
+          'wallet',
           'settings',
           'ai-assistant'
         ]
@@ -145,6 +177,8 @@ export function mapEmployeeToUser(emp: any, customTitle?: string): StaffUser {
   const theme = getRoleTheme(emp.role);
   return {
     id: emp.id,
+    tenantId: emp.tenantId || null,
+    tenant: emp.tenant || undefined,
     name: emp.name,
     role: emp.role,
     email: emp.email,

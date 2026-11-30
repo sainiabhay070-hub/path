@@ -42,7 +42,9 @@ import AiAssistantView from './components/AiAssistantView';
 import EmployeeManagementView from './components/EmployeeManagementView';
 import EmployeeAuthScreen from './components/EmployeeAuthScreen';
 import TestCatalogManager from './components/TestCatalogManager';
-import { Sparkles, ShieldCheck, UserPlus, BadgeCheck, FolderTree } from 'lucide-react';
+import SuperAdminDashboard from './components/SuperAdminDashboard';
+import LabWalletPlansView from './components/LabWalletPlansView';
+import { Sparkles, ShieldCheck, UserPlus, BadgeCheck, FolderTree, Crown, Wallet, Image as ImageIcon } from 'lucide-react';
 import { API_BASE_URL } from './apiConfig';
 import {
   initAuthInterceptors,
@@ -85,22 +87,60 @@ export default function App() {
     return 'Waiting Readings';
   };
 
-  // Real Lab Settings loaded from Neon PostgreSQL Tenant Table
-  const [labSettings, setLabSettings] = useState({
+  // Real Lab Settings & SaaS Subscription State loaded from Neon PostgreSQL Tenant Table
+  const defaultLabSettings = {
+    labCode: 'LAB01',
     labName: 'City Care Pathology & Diagnostics',
     licenseNo: 'NABL-2026-908',
     phone: '9876543210',
     email: 'central@citypathlab.com',
-    address: 'Sector 14, Main Diagnostic Hub, Delhi - 110001'
-  });
-  const [settingsForm, setSettingsForm] = useState({
-    labName: '',
-    licenseNo: '',
-    phone: '',
-    email: '',
-    address: ''
-  });
+    address: 'Sector 14, Main Diagnostic Hub, Delhi - 110001',
+    logoUrl: '' as string,
+    enableDoctorCommission: true,
+    allowTechReportApproval: false,
+    subscriptionPlan: 'TRIAL',
+    subscriptionStatus: 'ACTIVE',
+    daysRemaining: 365,
+    isPlanActive: true,
+    walletBalance: 0
+  };
+  const [labSettings, setLabSettings] = useState(defaultLabSettings);
+  const [settingsForm, setSettingsForm] = useState(defaultLabSettings);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
+
+  const applyTenantToSettings = (t: any) => {
+    if (!t || !t.labName) return;
+    const next = {
+      labCode: t.labCode || 'LAB01',
+      labName: t.labName,
+      licenseNo: t.licenseNo || '',
+      phone: t.phone || '',
+      email: t.email || '',
+      address: t.address || '',
+      logoUrl: t.logoUrl || '',
+      enableDoctorCommission: t.enableDoctorCommission !== false,
+      allowTechReportApproval: Boolean(t.allowTechReportApproval),
+      subscriptionPlan: t.subscriptionPlan || 'TRIAL',
+      subscriptionStatus: t.subscriptionStatus || 'ACTIVE',
+      daysRemaining: typeof t.daysRemaining === 'number' ? t.daysRemaining : 365,
+      isPlanActive: t.isPlanActive !== false,
+      walletBalance: typeof t.walletBalance === 'number' ? t.walletBalance : 0
+    };
+    setLabSettings(next);
+    setSettingsForm(next);
+  };
+
+  const effectiveAllowedTabs = useMemo(() => {
+    if (!currentUser) return [];
+    let tabs = [...(currentUser.allowedTabs || [])];
+    if (!labSettings.enableDoctorCommission) {
+      tabs = tabs.filter((id) => id !== 'doctors');
+    }
+    if (currentUser.role === 'TECHNICIAN' && labSettings.allowTechReportApproval && !tabs.includes('pathologist')) {
+      tabs.push('pathologist');
+    }
+    return tabs;
+  }, [currentUser, labSettings.enableDoctorCommission, labSettings.allowTechReportApproval]);
 
   const displayedOrders = useMemo(() => {
     if (!searchQuery.trim()) return orders;
@@ -134,8 +174,7 @@ export default function App() {
     try {
       const res = await axios.get(`${API_BASE_URL}/api/settings`);
       if (res.data && res.data.labName) {
-        setLabSettings(res.data);
-        setSettingsForm(res.data);
+        applyTenantToSettings(res.data);
       }
     } catch (e) {
       console.error('Could not load lab settings:', e);
@@ -156,6 +195,12 @@ export default function App() {
           const verified = mapEmployeeToUser(res.data.user);
           localStorage.setItem('plms_current_user', JSON.stringify(verified));
           setCurrentUser(verified);
+          if (verified.tenant) applyTenantToSettings(verified.tenant);
+          if (verified.role === 'SUPER_ADMIN') {
+            setActiveTab('super-admin');
+          } else if (!verified.allowedTabs.includes('dashboard')) {
+            setActiveTab(verified.allowedTabs[0] || 'dashboard');
+          }
         } else {
           clearAuthSession();
         }
@@ -182,8 +227,11 @@ export default function App() {
 
   useEffect(() => {
     if (currentUser) {
-      fetchOrders();
-      fetchSettings();
+      if (currentUser.tenant) applyTenantToSettings(currentUser.tenant);
+      if (currentUser.role !== 'SUPER_ADMIN') {
+        fetchOrders();
+        fetchSettings();
+      }
     }
   }, [currentUser?.id]);
 
@@ -206,8 +254,7 @@ export default function App() {
     try {
       const res = await axios.put(`${API_BASE_URL}/api/settings`, settingsForm);
       if (res.data?.settings) {
-        setLabSettings(res.data.settings);
-        setSettingsForm(res.data.settings);
+        applyTenantToSettings(res.data.settings);
       }
       alert(res.data?.message || 'Laboratory settings saved permanently to Cloud PostgreSQL!');
     } catch (err: any) {
@@ -266,6 +313,8 @@ export default function App() {
     clearAuthSession();
     setCurrentUser(null);
     setOrders([]);
+    setLabSettings(defaultLabSettings);
+    setSettingsForm(defaultLabSettings);
     setSelectedOrderForEntry(null);
     setIsMobileSidebarOpen(false);
     setActiveTab('dashboard');
@@ -290,7 +339,10 @@ export default function App() {
         onAuthenticated={(user) => {
           setAuthNotice('');
           setCurrentUser(user);
-          if (!user.allowedTabs.includes('dashboard')) {
+          if (user.tenant) applyTenantToSettings(user.tenant);
+          if (user.role === 'SUPER_ADMIN') {
+            setActiveTab('super-admin');
+          } else if (!user.allowedTabs.includes('dashboard')) {
             setActiveTab(user.allowedTabs[0] || 'dashboard');
           } else {
             setActiveTab('dashboard');
@@ -316,12 +368,24 @@ export default function App() {
         <div className="flex-1 flex flex-col min-h-0">
           <div className="p-5 border-b border-slate-800 flex items-center justify-between space-x-2 shrink-0">
             <div className="flex items-center space-x-3 min-w-0">
-              <div className="bg-blue-600 p-2.5 rounded-xl shadow-lg shadow-blue-500/30 shrink-0">
-                <FlaskConical className="h-6 w-6 text-white" />
-              </div>
+              {currentUser.role !== 'SUPER_ADMIN' && labSettings.logoUrl ? (
+                <img
+                  src={labSettings.logoUrl}
+                  alt={labSettings.labName}
+                  className="h-10 w-10 rounded-xl bg-white object-contain p-0.5 shadow-lg shrink-0"
+                />
+              ) : (
+                <div className="bg-blue-600 p-2.5 rounded-xl shadow-lg shadow-blue-500/30 shrink-0">
+                  {currentUser.role === 'SUPER_ADMIN' ? <Crown className="h-6 w-6 text-amber-300" /> : <FlaskConical className="h-6 w-6 text-white" />}
+                </div>
+              )}
               <div className="min-w-0">
-                <h1 className="font-bold text-lg tracking-wide text-white truncate">PathoCare</h1>
-                <p className="text-xs text-blue-400 font-medium truncate">Pathology Lab Manager</p>
+                <h1 className="font-bold text-base tracking-wide text-white truncate">
+                  {currentUser.role === 'SUPER_ADMIN' ? 'PathoCare SaaS' : labSettings.labName}
+                </h1>
+                <p className="text-[11px] text-blue-400 font-medium truncate">
+                  {currentUser.role === 'SUPER_ADMIN' ? 'Super Admin Platform' : `${labSettings.labCode} • Cloud LIMS`}
+                </p>
               </div>
             </div>
             <button
@@ -335,20 +399,22 @@ export default function App() {
 
           <nav className="p-3 space-y-1.5 flex-1 overflow-y-auto">
             {[
+              { id: 'super-admin', label: 'SaaS Super Admin', icon: Crown },
               { id: 'dashboard', label: "Today's Desk", icon: Activity },
               { id: 'patients', label: 'Patients List', icon: Users },
               { id: 'samples', label: 'Sample Barcodes', icon: QrCode },
               { id: 'technician', label: 'Enter Test Values', icon: FlaskConical },
-              { id: 'pathologist', label: 'Doctor Sign & PDF', icon: FileCheck },
+              { id: 'pathologist', label: labSettings.allowTechReportApproval ? 'Verify & Print PDF' : 'Doctor Sign & PDF', icon: FileCheck },
               { id: 'ai-assistant', label: 'AI Report Helper', icon: Sparkles },
               { id: 'catalog', label: 'Tests & PDF Upload', icon: FolderTree },
               { id: 'inventory', label: 'Lab Stock / Vials', icon: Package },
               { id: 'doctors', label: 'Doctor Commission', icon: Stethoscope },
               { id: 'billing', label: 'Bills & Receipts', icon: CreditCard },
               { id: 'staff', label: 'Staff & Payroll', icon: ShieldCheck },
+              { id: 'wallet', label: 'Wallet & Plans', icon: Wallet },
               { id: 'settings', label: 'Lab Name & Setup', icon: Settings },
             ]
-              .filter(item => (currentUser.allowedTabs || []).includes(item.id))
+              .filter(item => effectiveAllowedTabs.includes(item.id))
               .map((item) => {
               const Icon = item.icon;
               const isActive = (activeTab === item.id) && !selectedOrderForEntry;
@@ -378,8 +444,14 @@ export default function App() {
           <div className="flex items-center space-x-3">
             <Building2 className="h-8 w-8 text-slate-400 shrink-0" />
             <div className="overflow-hidden min-w-0">
-              <p className="text-xs font-semibold text-white truncate">{labSettings.labName || 'Pathology Lab'}</p>
-              <p className="text-[10px] text-emerald-400 font-medium">● All Data Synced</p>
+              <p className="text-xs font-semibold text-white truncate">
+                {currentUser.role === 'SUPER_ADMIN' ? 'PLMS Multi-Lab SaaS' : (labSettings.labName || 'Pathology Lab')}
+              </p>
+              <p className="text-[10px] text-emerald-400 font-medium truncate">
+                {currentUser.role === 'SUPER_ADMIN'
+                  ? '● Super Admin Active'
+                  : `● ${labSettings.subscriptionPlan} • ${labSettings.daysRemaining}d left`}
+              </p>
             </div>
           </div>
         </div>
@@ -400,44 +472,60 @@ export default function App() {
             </button>
             <h2 className="text-sm sm:text-base lg:text-lg font-bold text-slate-800 capitalize truncate">
               {selectedOrderForEntry ? 'Enter Test Values' : (
+                activeTab === 'super-admin' ? 'SaaS Super Admin Console' :
                 activeTab === 'dashboard' ? "Today's Lab Desk" :
                 activeTab === 'patients' ? 'Registered Patients' :
                 activeTab === 'samples' ? 'Sample & Barcodes' :
                 activeTab === 'technician' ? 'Enter Test Values' :
-                activeTab === 'pathologist' ? 'Doctor Sign & PDF' :
+                activeTab === 'pathologist' ? (labSettings.allowTechReportApproval ? 'Verify & Print PDF' : 'Doctor Sign & PDF') :
                 activeTab === 'ai-assistant' ? 'AI Report Helper' :
                 activeTab === 'catalog' ? 'Lab Tests & PDF Upload' :
                 activeTab === 'inventory' ? 'Lab Stock / Vials' :
                 activeTab === 'doctors' ? 'Doctor Commissions' :
                 activeTab === 'billing' ? 'Bills & Receipts' : 
-                activeTab === 'staff' ? 'Staff & Payroll' : 'Lab Name & Setup'
+                activeTab === 'staff' ? 'Staff & Payroll' :
+                activeTab === 'wallet' ? 'Lab Wallet & Subscriptions' : 'Lab Name & Setup'
               )}
             </h2>
-            <span className="hidden 2xl:inline-block px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
-              Branch: Central Lab
-            </span>
+            {currentUser.role === 'LAB_ADMIN' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('wallet')}
+                className={`hidden sm:inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border shrink-0 cursor-pointer transition ${
+                  labSettings.isPlanActive
+                    ? 'bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100'
+                    : 'bg-rose-50 text-rose-700 border-rose-300 animate-pulse'
+                }`}
+                title="Open Lab Wallet & Subscription Plans"
+              >
+                <Wallet className="h-3 w-3" />
+                <span>₹{(labSettings.walletBalance || 0).toLocaleString('en-IN')} • {labSettings.daysRemaining}d</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center space-x-2 shrink-0">
-            <div className="relative hidden lg:block">
-              <Search className="h-4 w-4 absolute left-2.5 top-2.5 text-slate-400" />
-              <input 
-                type="text" 
-                placeholder="Search UHID / Phone..." 
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-8 pr-6 py-1.5 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 w-36 lg:w-44 2xl:w-52 bg-slate-50"
-              />
-              {searchQuery && (
-                <button 
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-2 text-slate-400 hover:text-slate-700 text-xs font-bold"
-                  title="Clear search"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
+            {currentUser.role !== 'SUPER_ADMIN' && (
+              <div className="relative hidden lg:block">
+                <Search className="h-4 w-4 absolute left-2.5 top-2.5 text-slate-400" />
+                <input 
+                  type="text" 
+                  placeholder="Search UHID / Phone..." 
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-8 pr-6 py-1.5 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 w-36 lg:w-44 2xl:w-52 bg-slate-50"
+                />
+                {searchQuery && (
+                  <button 
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-700 text-xs font-bold"
+                    title="Clear search"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )}
             
             <button className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-full relative">
               <Bell className="h-5 w-5" />
@@ -511,8 +599,36 @@ export default function App() {
         {/* Dynamic Body */}
         <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-6 space-y-5 sm:space-y-6">
           
+          {/* Subscription Expiry Alert Banner */}
+          {currentUser.role !== 'SUPER_ADMIN' && !labSettings.isPlanActive && (
+            <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-center space-x-2.5">
+                <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0" />
+                <div>
+                  <p className="text-xs sm:text-sm font-bold">
+                    {labSettings.subscriptionStatus === 'SUSPENDED'
+                      ? 'Laboratory Workspace Suspended by SaaS Super Admin'
+                      : 'Your Laboratory Premium Plan Has Expired'}
+                  </p>
+                  <p className="text-[11px] text-rose-700">
+                    New orders and test updates are paused. Recharge Wallet &amp; activate 3M (₹1,299), 6M (₹2,199), or 12M (₹4,199).
+                  </p>
+                </div>
+              </div>
+              {currentUser.role === 'LAB_ADMIN' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('wallet')}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0"
+                >
+                  Open Wallet &amp; Renew Plan →
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Mobile Search Bar */}
-          {!selectedOrderForEntry && (
+          {!selectedOrderForEntry && currentUser.role !== 'SUPER_ADMIN' && (
             <div className="lg:hidden relative">
               <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-400" />
               <input
@@ -534,7 +650,10 @@ export default function App() {
             </div>
           )}
 
-          {selectedOrderForEntry ? (
+          {/* TAB 0: SAAS SUPER ADMIN CONSOLE */}
+          {activeTab === 'super-admin' && currentUser.role === 'SUPER_ADMIN' ? (
+            <SuperAdminDashboard />
+          ) : selectedOrderForEntry ? (
             <TechnicianEntry 
               order={selectedOrderForEntry}
               onBack={() => setSelectedOrderForEntry(null)}
@@ -1185,14 +1304,19 @@ export default function App() {
                 />
               )}
 
+              {/* TAB 8.5: LAB WALLET & PREMIUM SUBSCRIPTIONS */}
+              {activeTab === 'wallet' && currentUser.role === 'LAB_ADMIN' && (
+                <LabWalletPlansView onTenantUpdated={applyTenantToSettings} />
+              )}
+
               {/* TAB 9: LAB SETTINGS */}
               {activeTab === 'settings' && (
                 <div className="space-y-6 max-w-2xl">
                   <form onSubmit={handleSaveSettings} className="bg-white p-5 sm:p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-                      <h3 className="text-base font-bold text-slate-800">Laboratory Profile & Report Header Settings</h3>
+                      <h3 className="text-base font-bold text-slate-800">Laboratory Profile, Logo &amp; SaaS Mode Setup</h3>
                       <span className="text-[11px] font-semibold bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                        Neon DB Synced
+                        {labSettings.labCode} • Neon DB Synced
                       </span>
                     </div>
                     <div className="space-y-3">
@@ -1206,6 +1330,58 @@ export default function App() {
                           className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
                       </div>
+
+                      {/* Custom White-Label Lab Logo Upload */}
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center space-x-3">
+                          {settingsForm.logoUrl ? (
+                            <img src={settingsForm.logoUrl} alt="Lab Logo" className="h-12 w-12 rounded-lg object-contain border border-slate-200 bg-white p-0.5" />
+                          ) : (
+                            <div className="h-12 w-12 rounded-lg bg-white border border-dashed border-slate-300 flex items-center justify-center text-slate-400">
+                              <ImageIcon className="h-5 w-5" />
+                            </div>
+                          )}
+                          <div>
+                            <p className="text-xs font-bold text-slate-800">Custom Lab Logo (Reports &amp; Receipts)</p>
+                            <p className="text-[11px] text-slate-500">PNG / JPG up to 240 KB</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <label className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold cursor-pointer">
+                            <span>Upload Logo</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                if (file.size > 240 * 1024) {
+                                  alert('Logo file must be under 240 KB.');
+                                  return;
+                                }
+                                const r = new FileReader();
+                                r.onload = () => {
+                                  if (typeof r.result === 'string') {
+                                    setSettingsForm((prev) => ({ ...prev, logoUrl: r.result as string }));
+                                  }
+                                };
+                                r.readAsDataURL(file);
+                              }}
+                            />
+                          </label>
+                          {settingsForm.logoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setSettingsForm((prev) => ({ ...prev, logoUrl: '' }))}
+                              className="px-2.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-bold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1">License / NABL Registration</label>
@@ -1245,6 +1421,44 @@ export default function App() {
                           rows={2}
                         />
                       </div>
+
+                      {/* INDEPENDENT LAB & ROLE PERMISSION CONTROLS (LAB OWNER ACCESS) */}
+                      <div className="pt-2 space-y-2.5 border-t">
+                        <label className="flex items-start space-x-3 p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={!settingsForm.enableDoctorCommission}
+                            onChange={(e) => setSettingsForm({ ...settingsForm, enableDoctorCommission: !e.target.checked })}
+                            className="mt-0.5 h-4 w-4 rounded accent-amber-600"
+                          />
+                          <div>
+                            <p className="text-xs font-bold text-slate-800">
+                              Independent Lab Mode (Disable Doctor Commissions)
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Turn ON if your Lab runs independently and does NOT give referral commission to doctors. Hides Doctor Commission tab and payout percentages across billing.
+                            </p>
+                          </div>
+                        </label>
+
+                        <label className="flex items-start space-x-3 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={settingsForm.allowTechReportApproval}
+                            onChange={(e) => setSettingsForm({ ...settingsForm, allowTechReportApproval: e.target.checked })}
+                            className="mt-0.5 h-4 w-4 rounded accent-blue-600"
+                          />
+                          <div>
+                            <p className="text-xs font-bold text-slate-800">
+                              Allow Lab Technical Staff to Approve &amp; Print Final PDFs
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Helpful for smaller/independent labs where the Technician or Lab Owner signs off reports without a separate MD Pathologist login.
+                            </p>
+                          </div>
+                        </label>
+                      </div>
+
                       <button
                         type="submit"
                         disabled={isSavingSettings}
@@ -1286,6 +1500,7 @@ export default function App() {
         onClose={() => setIsModalOpen(false)}
         onPatientRegistered={handlePatientRegistered}
         onPrintReceipt={(orderData) => setSelectedOrderForReceipt(orderData)}
+        enableDoctorCommission={labSettings.enableDoctorCommission}
       />
 
       {/* OFFICIAL MEDICAL REPORT MODAL (PDF PREVIEW & DOWNLOAD) */}
@@ -1313,7 +1528,10 @@ export default function App() {
         onEmployeeCreated={() => setEmployeeRefreshCount(c => c + 1)}
         onSelectUser={(staff) => {
           setCurrentUser(staff);
-          if (!staff.allowedTabs.includes(activeTab)) {
+          if (staff.tenant) applyTenantToSettings(staff.tenant);
+          if (staff.role === 'SUPER_ADMIN') {
+            setActiveTab('super-admin');
+          } else if (!staff.allowedTabs.includes(activeTab)) {
             setActiveTab(staff.allowedTabs[0] || 'dashboard');
           }
         }}

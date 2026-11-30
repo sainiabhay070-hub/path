@@ -35,9 +35,16 @@ interface NewPatientModalProps {
   onClose: () => void;
   onPatientRegistered: (patientData: any) => void;
   onPrintReceipt?: (orderData: any) => void;
+  enableDoctorCommission?: boolean;
 }
 
-export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, onPrintReceipt }: NewPatientModalProps) {
+export default function NewPatientModal({
+  isOpen,
+  onClose,
+  onPatientRegistered,
+  onPrintReceipt,
+  enableDoctorCommission = true
+}: NewPatientModalProps) {
   const [fullName, setFullName] = useState('');
   const [age, setAge] = useState('');
   const [gender, setGender] = useState('MALE');
@@ -293,7 +300,16 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
 
               {/* Referring Doctor Dropdown */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Referring Doctor / Consultant</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    {enableDoctorCommission ? 'Referring Doctor / Consultant' : 'Referring Doctor (Optional — Independent Lab)'}
+                  </label>
+                  {!enableDoctorCommission && (
+                    <span className="text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                      No Dr. Commission
+                    </span>
+                  )}
+                </div>
                 {doctorsError && (
                   <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded mb-1.5">
                     {doctorsError} Using Walk-in default until connection is restored.
@@ -304,10 +320,14 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
                   onChange={(e) => setDoctor(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white font-medium text-slate-800"
                 >
-                  <option value="Self / Walk-in">Self / Walk-in (0% Incentive)</option>
+                  <option value="Self / Walk-in">
+                    {enableDoctorCommission ? 'Self / Walk-in (0% Incentive)' : 'Self / Walk-in (Direct Patient)'}
+                  </option>
                   {doctorList.filter(d => d.fullName !== 'Self / Walk-in').map(d => (
                     <option key={d.id} value={d.fullName}>
-                      {d.fullName} ({d.degree || 'MD'} - {d.commissionPct}% Referral Incentive)
+                      {enableDoctorCommission
+                        ? `${d.fullName} (${d.degree || 'MD'} - ${d.commissionPct}% Referral Incentive)`
+                        : `${d.fullName} (${d.degree || 'MD'})`}
                     </option>
                   ))}
                 </select>

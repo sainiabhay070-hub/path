@@ -35,6 +35,7 @@ export type AuditAction =
 
 export interface AuthAuditLog {
   id: string;
+  tenantId?: string | null;
   userId?: string | null;
   employeeName: string;
   email: string;
@@ -269,6 +270,7 @@ class EmployeeMetaService {
     const row = await prisma.authAuditLogRecord.create({
       data: {
         id,
+        tenantId: entry.tenantId || null,
         userId: entry.userId || null,
         employeeName: entry.employeeName,
         email: entry.email,
@@ -280,6 +282,7 @@ class EmployeeMetaService {
     });
     return {
       id: row.id,
+      tenantId: row.tenantId,
       userId: row.userId,
       employeeName: row.employeeName,
       email: row.email,
@@ -291,14 +294,16 @@ class EmployeeMetaService {
     };
   }
 
-  public async getAuditLogs(limit = 100): Promise<AuthAuditLog[]> {
+  public async getAuditLogs(limit = 100, tenantId?: string): Promise<AuthAuditLog[]> {
     await this.ensureMigrated();
     const rows = await prisma.authAuditLogRecord.findMany({
+      where: tenantId ? { tenantId } : undefined,
       orderBy: { timestamp: 'desc' },
       take: limit
     });
     return rows.map((row) => ({
       id: row.id,
+      tenantId: row.tenantId,
       userId: row.userId,
       employeeName: row.employeeName,
       email: row.email,

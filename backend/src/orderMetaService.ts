@@ -45,18 +45,20 @@ class OrderMetaService {
     }
   }
 
-  public async saveOrderInit(orderNumber: string, tests: string, testsList: any[] = []) {
+  public async saveOrderInit(orderNumber: string, tests: string, testsList: any[] = [], tenantId?: string) {
     await this.ensureLegacyImported();
     const record = await prisma.orderMetaRecord.upsert({
       where: { orderNumber },
       create: {
         orderNumber,
+        tenantId: tenantId || null,
         tests,
         testsListJson: testsList,
         testResultsJson: [],
         notes: ''
       },
       update: {
+        ...(tenantId ? { tenantId } : {}),
         tests,
         testsListJson: testsList
       }
@@ -64,19 +66,21 @@ class OrderMetaService {
     return this.mapRecord(record);
   }
 
-  public async saveResults(orderNumber: string, results: any[], notes = '') {
+  public async saveResults(orderNumber: string, results: any[], notes = '', tenantId?: string) {
     await this.ensureLegacyImported();
     const existing = await prisma.orderMetaRecord.findUnique({ where: { orderNumber } });
     const record = await prisma.orderMetaRecord.upsert({
       where: { orderNumber },
       create: {
         orderNumber,
+        tenantId: tenantId || null,
         tests: existing?.tests || 'Complete Blood Count (CBC)',
         testsListJson: existing?.testsListJson || [],
         testResultsJson: results,
         notes: notes || ''
       },
       update: {
+        ...(tenantId ? { tenantId } : {}),
         testResultsJson: results,
         ...(notes !== undefined ? { notes } : {})
       }
@@ -84,12 +88,13 @@ class OrderMetaService {
     return this.mapRecord(record);
   }
 
-  public async saveApprovalMeta(orderNumber: string, approvedByName: string) {
+  public async saveApprovalMeta(orderNumber: string, approvedByName: string, tenantId?: string) {
     await this.ensureLegacyImported();
     await prisma.orderMetaRecord.upsert({
       where: { orderNumber },
       create: {
         orderNumber,
+        tenantId: tenantId || null,
         tests: 'Complete Blood Count (CBC)',
         testsListJson: [],
         testResultsJson: [],
@@ -97,14 +102,17 @@ class OrderMetaService {
         approvedByName
       },
       update: {
+        ...(tenantId ? { tenantId } : {}),
         approvedByName
       }
     });
   }
 
-  public async getAllMetasMap(): Promise<Map<string, OrderMeta>> {
+  public async getAllMetasMap(tenantId?: string): Promise<Map<string, OrderMeta>> {
     await this.ensureLegacyImported();
-    const rows = await prisma.orderMetaRecord.findMany();
+    const rows = await prisma.orderMetaRecord.findMany({
+      where: tenantId ? { tenantId } : undefined
+    });
     const map = new Map<string, OrderMeta>();
     for (const r of rows) {
       map.set(r.orderNumber, this.mapRecord(r));
@@ -112,8 +120,10 @@ class OrderMetaService {
     return map;
   }
 
-  public async resetAll() {
-    await prisma.orderMetaRecord.deleteMany({});
+  public async resetAll(tenantId?: string) {
+    await prisma.orderMetaRecord.deleteMany({
+      where: tenantId ? { tenantId } : {}
+    });
   }
 
   private mapRecord(r: any): OrderMeta {

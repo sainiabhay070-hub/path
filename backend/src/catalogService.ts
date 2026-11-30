@@ -1,7 +1,12 @@
+import crypto from 'crypto';
 import { PDFParse } from 'pdf-parse';
 import { prisma } from './db';
 import { CanonicalTestDef, DIAGNOSTIC_TEST_CATALOG } from './testCatalog';
 import { classifyTestEntry } from './testClassifier';
+
+function cryptoRandomId(): string {
+  return crypto.randomBytes(4).toString('hex');
+}
 
 export interface CatalogCategorySummary {
   name: string;
@@ -49,61 +54,128 @@ const KNOWN_SECTION_HEADERS = [
 const HEADER_SET = new Set(KNOWN_SECTION_HEADERS);
 
 class CatalogService {
-  private seeded = false;
-  private cachedTests: CanonicalTestDef[] | null = null;
+  private seededTenants = new Set<string>();
+  private cachedTestsByTenant = new Map<string, CanonicalTestDef[]>();
 
-  public invalidateCache() {
-    this.cachedTests = null;
+  public invalidateCache(tenantId?: string) {
+    if (tenantId) {
+      this.cachedTestsByTenant.delete(tenantId);
+    } else {
+      this.cachedTestsByTenant.clear();
+    }
   }
 
-  public async ensureSeeded() {
-    if (this.seeded) return;
-    this.seeded = true;
+  public getMasterCategories(): CatalogCategorySummary[] {
+    return this.buildCategorySummary(DIAGNOSTIC_TEST_CATALOG);
+  }
+
+  public async ensureSeeded(tenantId: string) {
+    if (!tenantId || this.seededTenants.has(tenantId)) return;
+    this.seededTenants.add(tenantId);
     try {
       const existing = await prisma.labTestCatalogRecord.findMany({
+        where: { tenantId },
         select: { code: true, id: true }
       });
       const existingCodes = new Set(existing.map((r) => r.code.toUpperCase()));
+      const prefix = tenantId.slice(0, 8);
 
       const toInsert = DIAGNOSTIC_TEST_CATALOG.filter(
         (t) => !existingCodes.has(t.code.toUpperCase())
-      ).map((t) => ({
-        id: t.id,
-        code: t.code.toUpperCase(),
-        name: t.name,
-        category: t.category,
-        subCategory: t.subCategory,
-        aliases: t.aliases,
-        price: t.price,
-        vial: t.vial,
-        tat: t.tat,
-        source: 'SEEDED',
-        isActive: true
-      }));
+      ).map((t) => {
+        const slug = t.code.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+        return {
+          id: `${prefix}-test-${slug || cryptoRandomId()}`,
+          tenantId,
+          code: t.code.toUpperCase(),
+          name: t.name,
+          category: t.category,
+          subCategory: t.subCategory,
+          aliases: t.aliases,
+          price: t.price,
+          vial: t.vial,
+          tat: t.tat,
+          source: 'SEEDED',
+          isActive: true
+        };
+      });
 
       if (toInsert.length > 0) {
         await prisma.labTestCatalogRecord.createMany({
           data: toInsert,
           skipDuplicates: true
         });
-        this.invalidateCache();
-        console.log(`🧪 Synced ${toInsert.length} categorized tests & short-form aliases into Neon Cloud DB!`);
+        this.invalidateCache(tenantId);
+        console.log(`🧪 Synced ${toInsert.length} categorized tests for Tenant ${prefix}!`);
       }
     } catch (e) {
+      this.seededTenants.delete(tenantId);
       console.error('Catalog seed note:', e);
     }
   }
 
-  public async getAllTests(): Promise<CanonicalTestDef[]> {
-    await this.ensureSeeded();
-    if (this.cachedTests) return this.cachedTests;
+  public async provisionCatalogForTenant(
+    tenantId: string,
+    options: {
+      mode: 'ALL' | 'CATEGORIES' | 'CUSTOM_PDF' | 'EMPTY';
+      selectedCategories?: string[];
+      pdfBuffer?: Buffer;
+      pdfFilename?: string;
+    }
+  ): Promise<number> {
+    if (options.mode === 'EMPTY') {
+      return 0;
+    }
+
+    if (options.mode === 'CUSTOM_PDF' && options.pdfBuffer) {
+      const res = await this.parseAndImportPdf(options.pdfBuffer, options.pdfFilename || 'catalog.pdf', tenantId);
+      return res.totalExtracted;
+    }
+
+    if (options.mode === 'CATEGORIES' && Array.isArray(options.selectedCategories) && options.selectedCategories.length > 0) {
+      const catSet = new Set(options.selectedCategories.map((c) => c.trim().toLowerCase()));
+      const prefix = tenantId.slice(0, 8);
+      const subset = DIAGNOSTIC_TEST_CATALOG.filter((t) => catSet.has(t.category.toLowerCase())).map((t) => {
+        const slug = t.code.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+        return {
+          id: `${prefix}-test-${slug}`,
+          tenantId,
+          code: t.code.toUpperCase(),
+          name: t.name,
+          category: t.category,
+          subCategory: t.subCategory,
+          aliases: t.aliases,
+          price: t.price,
+          vial: t.vial,
+          tat: t.tat,
+          source: 'PROVISIONED',
+          isActive: true
+        };
+      });
+      if (subset.length > 0) {
+        await prisma.labTestCatalogRecord.createMany({ data: subset, skipDuplicates: true });
+      }
+      this.seededTenants.add(tenantId);
+      this.invalidateCache(tenantId);
+      return subset.length;
+    }
+
+    await this.ensureSeeded(tenantId);
+    const total = await prisma.labTestCatalogRecord.count({ where: { tenantId, isActive: true } });
+    return total;
+  }
+
+  public async getAllTests(tenantId: string): Promise<CanonicalTestDef[]> {
+    if (!tenantId) return [];
+    const cached = this.cachedTestsByTenant.get(tenantId);
+    if (cached) return cached;
 
     const rows = await prisma.labTestCatalogRecord.findMany({
-      where: { isActive: true },
+      where: { tenantId, isActive: true },
       orderBy: [{ category: 'asc' }, { subCategory: 'asc' }, { name: 'asc' }]
     });
 
-    this.cachedTests = rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       id: r.id,
       code: r.code,
       name: r.name,
@@ -114,7 +186,8 @@ class CatalogService {
       vial: r.vial,
       tat: r.tat
     }));
-    return this.cachedTests;
+    this.cachedTestsByTenant.set(tenantId, mapped);
+    return mapped;
   }
 
   public buildCategorySummary(tests: CanonicalTestDef[]): CatalogCategorySummary[] {
@@ -136,9 +209,9 @@ class CatalogService {
     });
   }
 
-  public async resolveCanonicalTestsFromDb(requestedTests: any[]): Promise<CanonicalTestDef[]> {
+  public async resolveCanonicalTestsFromDb(tenantId: string, requestedTests: any[]): Promise<CanonicalTestDef[]> {
     if (!Array.isArray(requestedTests) || requestedTests.length === 0) return [];
-    const catalog = await this.getAllTests();
+    const catalog = await this.getAllTests(tenantId);
     const byId = new Map(catalog.map((t) => [t.id, t]));
     const byCode = new Map(catalog.map((t) => [t.code.toUpperCase(), t]));
 
@@ -365,7 +438,7 @@ class CatalogService {
     return Array.from(extractedMap.values());
   }
 
-  public async parseAndImportPdf(buffer: Buffer, filename: string): Promise<PdfImportResult> {
+  public async parseAndImportPdf(buffer: Buffer, filename: string, tenantId: string): Promise<PdfImportResult> {
     if (!buffer || buffer.length < 10) {
       throw new Error('Uploaded file is empty or unreadable.');
     }
@@ -396,11 +469,12 @@ class CatalogService {
       );
     }
 
-    await this.ensureSeeded();
     const existingRows = await prisma.labTestCatalogRecord.findMany({
+      where: { tenantId },
       select: { id: true, code: true, price: true, source: true }
     });
     const existingByCode = new Map(existingRows.map((r) => [r.code.toUpperCase(), r]));
+    const prefix = tenantId.slice(0, 8);
 
     let inserted = 0;
     let updated = 0;
@@ -417,7 +491,8 @@ class CatalogService {
       if (!existing) {
         inserted++;
         createPayload.push({
-          id: `test-${safeIdSlug || Date.now()}`,
+          id: `${prefix}-test-${safeIdSlug || cryptoRandomId()}`,
+          tenantId,
           code: codeUpper,
           name: item.name,
           category: item.category,
@@ -461,13 +536,13 @@ class CatalogService {
       }
     }
 
-    this.invalidateCache();
-    const allTests = await this.getAllTests();
+    this.invalidateCache(tenantId);
+    const allTests = await this.getAllTests(tenantId);
     const importedTests = parsed.map((p) => {
       const found = allTests.find((t) => t.code.toUpperCase() === p.code.toUpperCase());
       return (
         found || {
-          id: `test-${p.code.toLowerCase()}`,
+          id: `${prefix}-test-${p.code.toLowerCase()}`,
           code: p.code,
           name: p.name,
           category: p.category,
@@ -495,21 +570,25 @@ class CatalogService {
     };
   }
 
-  public async upsertCustomTest(input: {
-    code: string;
-    name: string;
-    category?: string;
-    subCategory?: string;
-    aliases?: string;
-    price?: number;
-    vial?: string;
-    tat?: string;
-  }): Promise<CanonicalTestDef> {
+  public async upsertCustomTest(
+    input: {
+      code: string;
+      name: string;
+      category?: string;
+      subCategory?: string;
+      aliases?: string;
+      price?: number;
+      vial?: string;
+      tat?: string;
+    },
+    tenantId: string
+  ): Promise<CanonicalTestDef> {
     const code = input.code.trim().toUpperCase();
     const name = input.name.trim();
     const classified = classifyTestEntry(code, name, input.category, input.price);
 
     const safeIdSlug = code.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+    const prefix = tenantId.slice(0, 8);
     const mergedAliases = Array.from(
       new Set([
         ...classified.aliases.split(','),
@@ -518,9 +597,10 @@ class CatalogService {
     ).join(',');
 
     const record = await prisma.labTestCatalogRecord.upsert({
-      where: { code },
+      where: { tenantId_code: { tenantId, code } },
       create: {
-        id: `test-${safeIdSlug}`,
+        id: `${prefix}-test-${safeIdSlug || cryptoRandomId()}`,
+        tenantId,
         code,
         name,
         category: input.category?.trim() || classified.category,
@@ -544,7 +624,7 @@ class CatalogService {
       }
     });
 
-    this.invalidateCache();
+    this.invalidateCache(tenantId);
     return {
       id: record.id,
       code: record.code,
@@ -560,6 +640,7 @@ class CatalogService {
 
   public async updateTestById(
     id: string,
+    tenantId: string,
     updates: {
       name?: string;
       category?: string;
@@ -569,11 +650,11 @@ class CatalogService {
       vial?: string;
     }
   ): Promise<CanonicalTestDef | null> {
-    const existing = await prisma.labTestCatalogRecord.findUnique({ where: { id } });
+    const existing = await prisma.labTestCatalogRecord.findFirst({ where: { id, tenantId } });
     if (!existing) return null;
 
     const record = await prisma.labTestCatalogRecord.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         ...(updates.name ? { name: updates.name } : {}),
         ...(updates.category ? { category: updates.category } : {}),
@@ -584,7 +665,7 @@ class CatalogService {
       }
     });
 
-    this.invalidateCache();
+    this.invalidateCache(tenantId);
     return {
       id: record.id,
       code: record.code,

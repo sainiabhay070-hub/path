@@ -21,22 +21,39 @@ enum UserRole {
 }
 
 model Tenant {
-  id           String        @id @default(uuid())
-  labName      String
-  email        String        @unique
-  phone        String
-  licenseNo    String?
-  address      String?
-  logoUrl      String?
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  id                      String   @id @default(uuid())
+  labCode                 String   @unique @default("LAB01")
+  labName                 String
+  email                   String   @unique
+  phone                   String
+  licenseNo               String?
+  address                 String?
+  logoUrl                 String?
+  isPlatformTenant        Boolean  @default(false)
+  isActive                Boolean  @default(true)
+  enableDoctorCommission  Boolean  @default(true)
+  allowTechReportApproval Boolean  @default(false)
+  subscriptionPlan        String   @default("TRIAL")
+  subscriptionStatus      String   @default("ACTIVE")
+  planStartedAt           DateTime @default(now())
+  planExpiresAt           DateTime?
+  walletBalance           Float    @default(0.0)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
 
-  branches     Branch[]
-  users        User[]
-  patients     Patient[]
-  doctors      Doctor[]
-  tests        TestMaster[]
-  orders       TestOrder[]
+  branches                Branch[]
+  users                   User[]
+  patients                Patient[]
+  doctors                 Doctor[]
+  tests                   TestMaster[]
+  orders                  TestOrder[]
+  walletTransactions      WalletTransaction[]
+  subscriptions           SubscriptionLog[]
+  labTestCatalog          LabTestCatalogRecord[]
+  inventoryItems          InventoryItemRecord[]
+  inventoryLogs           InventoryLogRecord[]
+  orderMetas              OrderMetaRecord[]
+  auditLogs               AuthAuditLogRecord[]
 }
 
 model Branch {
@@ -269,18 +286,23 @@ model Report {
 
 model OrderMetaRecord {
   orderNumber     String   @id
+  tenantId        String?
   tests           String
   testsListJson   Json     @default("[]")
   testResultsJson Json     @default("[]")
   notes           String   @default("")
   approvedByName  String?
   updatedAt       DateTime @updatedAt
+
+  tenant          Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@index([tenantId])
 }
 
 model InventoryItemRecord {
   id           String  @id
+  tenantId     String?
   name         String
-  code         String  @unique
+  code         String
   category     String
   currentStock Int
   initialStock Int
@@ -288,16 +310,24 @@ model InventoryItemRecord {
   reorderLevel Int
   costPerUnit  Float
   lastUpdated  String
+
+  tenant       Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@unique([tenantId, code])
+  @@index([tenantId])
 }
 
 model InventoryLogRecord {
   id          String   @id
+  tenantId    String?
   orderNumber String
   patientName String
   action      String
   details     String
   timestamp   String
   createdAt   DateTime @default(now())
+
+  tenant      Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@index([tenantId, createdAt])
 }
 
 model EmployeeProfileRecord {
@@ -318,6 +348,7 @@ model EmployeeProfileRecord {
 
 model AuthAuditLogRecord {
   id           String   @id
+  tenantId     String?
   userId       String?
   employeeName String
   email        String
@@ -326,6 +357,9 @@ model AuthAuditLogRecord {
   details      String
   ipAddress    String
   timestamp    DateTime @default(now())
+
+  tenant       Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@index([tenantId, timestamp])
 }
 
 model RevokedTokenRecord {
@@ -335,7 +369,8 @@ model RevokedTokenRecord {
 
 model LabTestCatalogRecord {
   id          String   @id
-  code        String   @unique
+  tenantId    String?
+  code        String
   name        String
   category    String
   subCategory String
@@ -347,4 +382,46 @@ model LabTestCatalogRecord {
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  tenant      Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+// -------------------------------------------------------------
+// 7. SAAS WALLET LEDGER & PREMIUM SUBSCRIPTION HISTORY
+// -------------------------------------------------------------
+
+model WalletTransaction {
+  id            String   @id @default(uuid())
+  tenantId      String
+  type          String   // CREDIT_RAZORPAY | CREDIT_UPI_MANUAL | CREDIT_SUPER_ADMIN | DEBIT_PLAN | DEBIT_ADMIN
+  amount        Float
+  balanceAfter  Float
+  description   String
+  paymentMethod String?  // RAZORPAY | UPI | ADMIN_MANUAL | WALLET
+  paymentRef    String?  @unique
+  status        String   @default("COMPLETED") // PENDING | COMPLETED | REJECTED
+  performedBy   String?
+  createdAt     DateTime @default(now())
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@index([tenantId, createdAt])
+}
+
+model SubscriptionLog {
+  id            String   @id @default(uuid())
+  tenantId      String
+  planCode      String   // TRIAL | 3_MONTH | 6_MONTH | 12_MONTH
+  planName      String
+  price         Float
+  durationDays  Int
+  paymentSource String   // WALLET | RAZORPAY | SUPER_ADMIN_GRANT
+  paymentRef    String?
+  startsAt      DateTime
+  expiresAt     DateTime
+  createdAt     DateTime @default(now())
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@index([tenantId, createdAt])
 }

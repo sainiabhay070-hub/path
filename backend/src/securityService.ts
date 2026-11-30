@@ -345,6 +345,7 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 // -------------------------------------------------------------
 export interface TokenPayload {
   id: string;
+  tenantId?: string;
   name: string;
   email: string;
   role: string;
@@ -382,10 +383,11 @@ export async function revokeAuthToken(payload: TokenPayload) {
   }
 }
 
-export function createAuthToken(user: { id: string; name: string; email: string; role: string }): string {
+export function createAuthToken(user: { id: string; tenantId?: string; name: string; email: string; role: string }): string {
   const now = Math.floor(Date.now() / 1000);
   const payload: TokenPayload = {
     id: user.id,
+    tenantId: user.tenantId,
     name: user.name,
     email: user.email,
     role: user.role,

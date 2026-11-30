@@ -12,6 +12,7 @@ interface ThermalReceiptModalProps {
     phone?: string;
     email?: string;
     address?: string;
+    logoUrl?: string | null;
   };
 }
 
@@ -24,6 +25,10 @@ export default function ThermalReceiptModal({ isOpen, onClose, order, labSetting
   const labLicense = labSettings?.licenseNo || 'NABL-2026-908';
   const labPhone = labSettings?.phone || '9876543210';
   const labAddress = labSettings?.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001';
+  const rawLogo = labSettings?.logoUrl || '';
+  const safeLogoUrl = /^(data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+|https?:\/\/[^\s"'<>]+)$/i.test(rawLogo)
+    ? rawLogo
+    : '';
   const discountVal = Number(order.discountAmount || 0);
   const totalVal = Number(order.totalAmount || 0);
   const subtotalVal = totalVal + discountVal;
@@ -59,7 +64,7 @@ export default function ThermalReceiptModal({ isOpen, onClose, order, labSetting
       <html>
         <head>
           <meta charset="utf-8">
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline';">
           <title>Receipt_${safeId}</title>
           <style>
             @page { size: 80mm auto; margin: 3mm; }
@@ -84,6 +89,7 @@ export default function ThermalReceiptModal({ isOpen, onClose, order, labSetting
         </head>
         <body>
           <div class="text-center">
+            ${safeLogoUrl ? `<img src="${escapeHtml(safeLogoUrl)}" style="max-height:36px; max-width:90px; margin:0 auto 4px; object-fit:contain;" />` : ''}
             <div class="bold" style="font-size: 14px;">${safeLabName}</div>
             <div style="font-size: 10px;">ISO 15189 & NABL ACCREDITED LAB (${safeLabLicense})</div>
             <div style="font-size: 9px;">${safeLabAddress} | Ph: ${safeLabPhone}</div>
@@ -169,6 +175,9 @@ export default function ThermalReceiptModal({ isOpen, onClose, order, labSetting
           <div ref={receiptRef} className="bg-white p-5 rounded-lg shadow-sm w-full font-mono text-xs text-slate-800 border border-slate-300 space-y-3">
             
             <div className="text-center border-b border-dashed border-slate-300 pb-2">
+              {safeLogoUrl && (
+                <img src={safeLogoUrl} alt={labName} className="h-10 max-w-[120px] mx-auto mb-1 object-contain" />
+              )}
               <h3 className="font-bold text-sm text-slate-900 uppercase break-words">{labName}</h3>
               <p className="text-[10px] text-slate-500">ISO 15189 & NABL ({labLicense})</p>
               <p className="text-[9px] text-slate-400 break-words">{labAddress}</p>

@@ -1,0 +1,853 @@
+import React, { useEffect, useState } from 'react';
+import axios from 'axios';
+import {
+  Building2,
+  Plus,
+  Wallet,
+  ShieldCheck,
+  ShieldAlert,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  FileUp,
+  Crown,
+  Users,
+  Stethoscope,
+  FileCheck,
+  X,
+  RefreshCw,
+  Image as ImageIcon
+} from 'lucide-react';
+import { API_BASE_URL } from '../apiConfig';
+import { getCategoryIcon } from '../utils/testSearch';
+
+interface SaasPlan {
+  code: 'TRIAL' | '3_MONTH' | '6_MONTH' | '12_MONTH';
+  name: string;
+  price: number;
+  durationDays: number;
+  badge: string;
+  savingsNote: string;
+}
+
+export default function SuperAdminDashboard() {
+  const [loading, setLoading] = useState(true);
+  const [labs, setLabs] = useState<any[]>([]);
+  const [pendingRecharges, setPendingRecharges] = useState<any[]>([]);
+  const [plans, setPlans] = useState<SaasPlan[]>([]);
+  const [masterCategories, setMasterCategories] = useState<{ name: string; count: number }[]>([]);
+  const [stats, setStats] = useState({
+    totalLabs: 0,
+    activeLabs: 0,
+    expiredOrSuspendedLabs: 0,
+    totalWalletLiability: 0,
+    totalSubscriptionRevenue: 0,
+    pendingRechargeCount: 0
+  });
+  const [notice, setNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Add New Lab Modal State
+  const [showAddLabModal, setShowAddLabModal] = useState(false);
+  const [isCreatingLab, setIsCreatingLab] = useState(false);
+  const [addLabError, setAddLabError] = useState('');
+  const [labName, setLabName] = useState('');
+  const [city, setCity] = useState('');
+  const [phone, setPhone] = useState('');
+  const [licenseNo, setLicenseNo] = useState('');
+  const [address, setAddress] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [ownerName, setOwnerName] = useState('');
+  const [ownerEmail, setOwnerEmail] = useState('');
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [enableDoctorCommission, setEnableDoctorCommission] = useState(true);
+  const [allowTechReportApproval, setAllowTechReportApproval] = useState(false);
+  const [initialPlan, setInitialPlan] = useState<'TRIAL' | '3_MONTH' | '6_MONTH' | '12_MONTH'>('TRIAL');
+  const [openingWalletBalance, setOpeningWalletBalance] = useState('0');
+  const [testCatalogMode, setTestCatalogMode] = useState<'ALL' | 'CATEGORIES' | 'CUSTOM_PDF' | 'EMPTY'>('ALL');
+  const [selectedCategories, setSelectedCategories] = useState<string[]>(['Hematology', 'Biochemistry']);
+  const [pdfBase64, setPdfBase64] = useState('');
+  const [pdfFilename, setPdfFilename] = useState('');
+
+  // Wallet Credit / Grant Plan Modal State
+  const [walletTargetLab, setWalletTargetLab] = useState<any>(null);
+  const [walletAmount, setWalletAmount] = useState('1299');
+  const [walletAction, setWalletAction] = useState<'CREDIT' | 'DEBIT'>('CREDIT');
+  const [walletNote, setWalletNote] = useState('Super Admin Wallet Top-Up');
+  const [isAdjustingWallet, setIsAdjustingWallet] = useState(false);
+
+  // Per-Lab PDF Upload Ref
+  const [uploadingPdfLabId, setUploadingPdfLabId] = useState<string | null>(null);
+
+  const fetchOverview = async () => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await axios.get(`${API_BASE_URL}/api/super-admin/labs`);
+      setLabs(res.data?.labs || []);
+      setPendingRecharges(res.data?.pendingRecharges || []);
+      setPlans(res.data?.plans || []);
+      setMasterCategories(res.data?.masterCategories || []);
+      if (res.data?.platformStats) setStats(res.data.platformStats);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Failed to load SaaS Super Admin console.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchOverview();
+  }, []);
+
+  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 240 * 1024) {
+      setAddLabError('Lab Logo image must be smaller than 240 KB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoUrl(reader.result);
+        setAddLabError('');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleWizardPdfChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      setAddLabError('Please upload a valid .pdf file for the Lab test catalog.');
+      return;
+    }
+    if (file.size > 7.5 * 1024 * 1024) {
+      setAddLabError('PDF file exceeds 7.5 MB limit.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPdfBase64(reader.result);
+        setPdfFilename(file.name);
+        setAddLabError('');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCreateLabSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isCreatingLab) return;
+    setAddLabError('');
+    setIsCreatingLab(true);
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/super-admin/labs`, {
+        labName,
+        city,
+        phone,
+        licenseNo,
+        address,
+        logoUrl,
+        ownerName,
+        ownerEmail,
+        ownerPassword,
+        enableDoctorCommission,
+        allowTechReportApproval,
+        initialPlan,
+        openingWalletBalance: Number(openingWalletBalance) || 0,
+        testCatalogMode,
+        selectedCategories,
+        pdfBase64: testCatalogMode === 'CUSTOM_PDF' ? pdfBase64 : undefined,
+        pdfFilename: testCatalogMode === 'CUSTOM_PDF' ? pdfFilename : undefined
+      });
+      setNotice(res.data?.message || 'New Lab provisioned cleanly!');
+      setShowAddLabModal(false);
+      setLabName('');
+      setCity('');
+      setPhone('');
+      setLicenseNo('');
+      setAddress('');
+      setLogoUrl('');
+      setOwnerName('');
+      setOwnerEmail('');
+      setOwnerPassword('');
+      setPdfBase64('');
+      setPdfFilename('');
+      await fetchOverview();
+    } catch (err: any) {
+      setAddLabError(err?.response?.data?.error || 'Failed to provision new laboratory.');
+    } finally {
+      setIsCreatingLab(false);
+    }
+  };
+
+  const handleToggleLabField = async (lab: any, field: 'isActive' | 'enableDoctorCommission' | 'allowTechReportApproval') => {
+    try {
+      const res = await axios.put(`${API_BASE_URL}/api/super-admin/labs/${lab.id}`, {
+        [field]: !lab[field]
+      });
+      setNotice(res.data?.message || 'Lab configuration updated!');
+      await fetchOverview();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Failed to update Lab setting.');
+    }
+  };
+
+  const handleGrantPlan = async (labId: string, planCode: string) => {
+    try {
+      const res = await axios.put(`${API_BASE_URL}/api/super-admin/labs/${labId}`, {
+        grantPlanCode: planCode
+      });
+      setNotice(res.data?.message || 'Plan activated!');
+      await fetchOverview();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Failed to activate plan.');
+    }
+  };
+
+  const handleWalletAdjustSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!walletTargetLab || isAdjustingWallet) return;
+    setIsAdjustingWallet(true);
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/super-admin/labs/${walletTargetLab.id}/wallet`, {
+        amount: Number(walletAmount) || 0,
+        action: walletAction,
+        note: walletNote
+      });
+      setNotice(res.data?.message || 'Wallet updated!');
+      setWalletTargetLab(null);
+      await fetchOverview();
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Failed to adjust wallet balance.');
+    } finally {
+      setIsAdjustingWallet(false);
+    }
+  };
+
+  const handleResolveRecharge = async (txId: string, action: 'APPROVE' | 'REJECT') => {
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/super-admin/recharges/${txId}/resolve`, { action });
+      setNotice(res.data?.message || 'Recharge processed!');
+      await fetchOverview();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.error || 'Failed to resolve recharge request.');
+    }
+  };
+
+  const handleDirectLabPdfUpload = async (labId: string, file: File) => {
+    setUploadingPdfLabId(labId);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await axios.post(`${API_BASE_URL}/api/super-admin/labs/${labId}/upload-pdf`, {
+          filename: file.name,
+          pdfBase64: reader.result
+        });
+        setNotice(res.data?.message || 'Tests imported for Lab!');
+        await fetchOverview();
+      } catch (err: any) {
+        setErrorMsg(err?.response?.data?.error || 'Failed to upload test PDF for Lab.');
+      } finally {
+        setUploadingPdfLabId(null);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <div className="space-y-6 w-full min-w-0 max-w-full overflow-x-hidden">
+      {/* SUPER ADMIN HERO */}
+      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl p-4 sm:p-6 text-white shadow-lg border border-slate-800 flex flex-wrap items-center justify-between gap-4 w-full min-w-0">
+        <div className="space-y-1 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/30 flex items-center space-x-1">
+              <Crown className="h-3 w-3" />
+              <span>Platform Super Admin</span>
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+              Multi-Tenant Isolated SaaS
+            </span>
+          </div>
+          <h3 className="text-lg sm:text-xl font-bold tracking-tight pt-1">
+            SaaS Pathology Labs Control Center (Lab 1 → Lab N)
+          </h3>
+          <p className="text-xs text-slate-300">
+            Create &amp; manage customer pathology labs, configure Lab Name/Logo/Tests, control Subscription Plans (₹1,299 / ₹2,199 / ₹4,199), approve Wallet recharges, and set Independent Lab Mode.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => {
+              setAddLabError('');
+              setShowAddLabModal(true);
+            }}
+            className="flex-1 sm:flex-initial flex items-center justify-center space-x-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-500/30 transition cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>+ Add New Lab</span>
+          </button>
+          <button
+            type="button"
+            onClick={fetchOverview}
+            className="p-2.5 bg-white/10 hover:bg-white/20 rounded-xl text-white border border-white/15 cursor-pointer"
+            title="Refresh Labs"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <span>{notice}</span>
+          </div>
+          <button onClick={() => setNotice('')} className="text-emerald-600 font-bold cursor-pointer">✕</button>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg('')} className="text-rose-600 font-bold cursor-pointer">✕</button>
+        </div>
+      )}
+
+      {/* KPI STRIP */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+          <p className="text-xs text-slate-500 font-semibold">Total SaaS Labs</p>
+          <h4 className="text-2xl font-extrabold text-slate-800 mt-1">{stats.totalLabs}</h4>
+          <p className="text-[11px] text-emerald-600 font-medium mt-1">{stats.activeLabs} Active • {stats.expiredOrSuspendedLabs} Expired/Paused</p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+          <p className="text-xs text-slate-500 font-semibold">SaaS Subscription Revenue</p>
+          <h4 className="text-2xl font-extrabold text-blue-600 mt-1">₹{stats.totalSubscriptionRevenue.toLocaleString('en-IN')}</h4>
+          <p className="text-[11px] text-slate-400 mt-1">Plans: ₹1,299 / ₹2,199 / ₹4,199</p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+          <p className="text-xs text-slate-500 font-semibold">Total Lab Wallet Balance</p>
+          <h4 className="text-2xl font-extrabold text-purple-600 mt-1">₹{stats.totalWalletLiability.toLocaleString('en-IN')}</h4>
+          <p className="text-[11px] text-slate-400 mt-1">Combined credits across labs</p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+          <p className="text-xs text-slate-500 font-semibold">Pending UPI Recharges</p>
+          <h4 className="text-2xl font-extrabold text-amber-600 mt-1">{stats.pendingRechargeCount}</h4>
+          <p className="text-[11px] text-slate-400 mt-1">Awaiting Super Admin approval</p>
+        </div>
+      </div>
+
+      {/* PENDING MANUAL UPI RECHARGE REQUESTS */}
+      {pendingRecharges.length > 0 && (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
+          <h4 className="text-sm font-bold text-amber-900 flex items-center space-x-2">
+            <Wallet className="h-4 w-4 text-amber-600" />
+            <span>Pending UPI Wallet Recharge Requests ({pendingRecharges.length})</span>
+          </h4>
+          <div className="space-y-2">
+            {pendingRecharges.map((tx) => (
+              <div key={tx.id} className="bg-white p-3 rounded-xl border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-slate-800">
+                    {tx.tenant?.labName} ({tx.tenant?.labCode}) — <span className="text-emerald-700">+₹{tx.amount}</span>
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono">{tx.paymentRef} • Requested by {tx.performedBy}</p>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => handleResolveRecharge(tx.id, 'APPROVE')}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg cursor-pointer"
+                  >
+                    Approve &amp; Credit ₹{tx.amount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleResolveRecharge(tx.id, 'REJECT')}
+                    className="px-3 py-1.5 bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-bold rounded-lg cursor-pointer"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ALL LABS DIRECTORY */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden w-full min-w-0">
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h4 className="font-bold text-slate-800 text-sm">Provisioned Pathology Labs (Lab 1 → Lab {labs.length})</h4>
+            <p className="text-xs text-slate-400">Each Lab has isolated Patients, Staff, Test Catalog, Wallet Balance, and Independent Mode controls</p>
+          </div>
+        </div>
+
+        <div className="divide-y divide-slate-100">
+          {loading && labs.length === 0 ? (
+            <div className="p-10 text-center text-xs font-semibold text-slate-500 flex flex-col items-center space-y-2">
+              <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+              <span>Loading Provisioned SaaS Labs...</span>
+            </div>
+          ) : labs.map((lab) => (
+            <div key={lab.id} className="p-4 sm:p-5 hover:bg-slate-50/70 transition space-y-3 min-w-0 w-full">
+              <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 min-w-0 w-full">
+                <div className="flex items-start space-x-3 min-w-0 flex-1">
+                  {lab.logoUrl ? (
+                    <img src={lab.logoUrl} alt={lab.labName} className="h-12 w-12 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0" />
+                  ) : (
+                    <div className="h-12 w-12 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center font-mono font-bold text-xs shrink-0">
+                      {lab.labCode}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="font-mono text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded shrink-0">{lab.labCode}</span>
+                      <h5 className="font-bold text-slate-800 text-sm sm:text-base break-words">{lab.labName}</h5>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        lab.subscriptionStatus === 'ACTIVE'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}>
+                        {lab.subscriptionStatus} • {lab.subscriptionPlan} ({lab.daysRemaining}d left)
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1 break-words">
+                      Owner: <strong className="text-slate-700">{lab.owner?.name || 'Admin'}</strong> ({lab.owner?.email || lab.email}) • 📞 {lab.phone}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap gap-x-3 gap-y-1">
+                      <span>🧪 {lab.counts?.tests || 0} Tests</span>
+                      <span>👥 {lab.counts?.staff || 0} Staff</span>
+                      <span>📋 {lab.counts?.orders || 0} Orders</span>
+                      <span>💰 Wallet: <strong className="text-purple-700">₹{(lab.walletBalance || 0).toLocaleString('en-IN')}</strong></span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Quick Super Admin Actions */}
+                <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWalletTargetLab(lab);
+                      setWalletAmount('1299');
+                      setWalletAction('CREDIT');
+                      setWalletNote('Super Admin Wallet Credit');
+                    }}
+                    className="px-3 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer shrink-0"
+                  >
+                    <Wallet className="h-3.5 w-3.5 shrink-0" />
+                    <span>+ Credit Wallet</span>
+                  </button>
+
+                  <select
+                    aria-label={`Grant Plan for ${lab.labName}`}
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) handleGrantPlan(lab.id, e.target.value);
+                    }}
+                    className="px-2.5 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold cursor-pointer max-w-full"
+                  >
+                    <option value="">Grant / Extend Plan...</option>
+                    {plans.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.name} (₹{p.price})
+                      </option>
+                    ))}
+                  </select>
+
+                  <label className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer shrink-0">
+                    {uploadingPdfLabId === lab.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileUp className="h-3.5 w-3.5" />}
+                    <span>Upload Tests PDF</span>
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleDirectLabPdfUpload(lab.id, f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => handleToggleLabField(lab, 'isActive')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center space-x-1 cursor-pointer shrink-0 ${
+                      lab.isActive
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                    }`}
+                  >
+                    {lab.isActive ? <XCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                    <span>{lab.isActive ? 'Suspend Lab' : 'Activate Lab'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Per-Lab Policy Toggles */}
+              <div className="flex flex-wrap items-center gap-2 pt-1 min-w-0 w-full">
+                <button
+                  type="button"
+                  onClick={() => handleToggleLabField(lab, 'enableDoctorCommission')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
+                    lab.enableDoctorCommission
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-300'
+                  }`}
+                >
+                  <Stethoscope className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {lab.enableDoctorCommission
+                      ? 'Mode: Doctor Commission ON'
+                      : 'Mode: Independent Lab (No Dr. Commission)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleToggleLabField(lab, 'allowTechReportApproval')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
+                    lab.allowTechReportApproval
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  <FileCheck className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {lab.allowTechReportApproval
+                      ? 'Sign-Off: Owner / Tech Enabled'
+                      : 'Sign-Off: Pathologist / Owner Only'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ADD NEW LAB MODAL (SUPER ADMIN PROVISIONING WIZARD) */}
+      {showAddLabModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between shrink-0">
+              <div className="flex items-center space-x-2.5">
+                <Building2 className="h-5 w-5 text-blue-400" />
+                <div>
+                  <h3 className="font-bold text-base">Provision New SaaS Laboratory</h3>
+                  <p className="text-[11px] text-slate-300">Setup Lab Profile, Logo, Owner Email/Password, Blood/Sample Tests, Wallet &amp; Plan</p>
+                </div>
+              </div>
+              <button onClick={() => setShowAddLabModal(false)} className="text-slate-300 hover:text-white cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateLabSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+              {addLabError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2.5 rounded-xl font-semibold flex items-center space-x-2">
+                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                  <span>{addLabError}</span>
+                </div>
+              )}
+
+              {/* 1. Lab Name & Logo */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Laboratory Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={labName}
+                    onChange={(e) => setLabName(e.target.value)}
+                    placeholder="e.g. Apex Metro Diagnostics"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Phone Number *</label>
+                  <input
+                    type="text"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="10-digit mobile"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">City / Branch Location</label>
+                  <input
+                    type="text"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    placeholder="e.g. Lucknow"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Lab Logo (Upload PNG/JPG or URL)</label>
+                  <div className="flex items-center space-x-2">
+                    <label className="px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg font-semibold cursor-pointer flex items-center space-x-1 shrink-0">
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      <span>Choose Logo</span>
+                      <input type="file" accept="image/*" className="hidden" onChange={handleLogoFileChange} />
+                    </label>
+                    {logoUrl && <img src={logoUrl} alt="Preview" className="h-8 w-8 rounded border object-contain" />}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Lab Owner Credentials */}
+              <div className="bg-blue-50/60 border border-blue-200 rounded-xl p-3.5 space-y-3">
+                <h4 className="font-bold text-blue-900 flex items-center space-x-1.5">
+                  <Users className="h-4 w-4 text-blue-600" />
+                  <span>Lab Owner Credentials (LAB_ADMIN)</span>
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Owner Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={ownerName}
+                      onChange={(e) => setOwnerName(e.target.value)}
+                      placeholder="e.g. Dr. Ramesh Kumar"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Owner Email *</label>
+                    <input
+                      type="email"
+                      required
+                      value={ownerEmail}
+                      onChange={(e) => setOwnerEmail(e.target.value)}
+                      placeholder="owner@newlab.com"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Owner Password *</label>
+                    <input
+                      type="password"
+                      required
+                      value={ownerPassword}
+                      onChange={(e) => setOwnerPassword(e.target.value)}
+                      placeholder="6+ chars (e.g. lab@123)"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Blood / Sample Tests Provisioning */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                <label className="block font-bold text-slate-800">Blood / Sample Test Catalog Provisioning</label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    { id: 'ALL', label: 'Full 577 Tests' },
+                    { id: 'CATEGORIES', label: 'Pick Categories' },
+                    { id: 'CUSTOM_PDF', label: 'Upload Rate PDF' },
+                    { id: 'EMPTY', label: 'Start Empty' }
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTestCatalogMode(opt.id as any)}
+                      className={`py-2 px-2.5 rounded-lg border font-bold cursor-pointer ${
+                        testCatalogMode === opt.id
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {testCatalogMode === 'CATEGORIES' && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {masterCategories.map((c) => {
+                      const active = selectedCategories.includes(c.name);
+                      return (
+                        <button
+                          key={c.name}
+                          type="button"
+                          onClick={() =>
+                            setSelectedCategories((prev) =>
+                              active ? prev.filter((x) => x !== c.name) : [...prev, c.name]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
+                            active ? 'bg-purple-600 text-white border-purple-600' : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          {getCategoryIcon(c.name)} {c.name} ({c.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {testCatalogMode === 'CUSTOM_PDF' && (
+                  <div className="pt-1 flex items-center space-x-2">
+                    <label className="px-3 py-2 bg-blue-600 text-white rounded-lg font-bold cursor-pointer">
+                      <span>{pdfFilename ? `Selected: ${pdfFilename}` : 'Choose Lab Test PDF'}</span>
+                      <input type="file" accept=".pdf,application/pdf" className="hidden" onChange={handleWizardPdfChange} />
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Plan, Wallet & Independent Mode */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Initial Premium Plan</label>
+                  <select
+                    value={initialPlan}
+                    onChange={(e) => setInitialPlan(e.target.value as any)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
+                  >
+                    <option value="TRIAL">7-Day Free Trial (₹0)</option>
+                    <option value="3_MONTH">3 Months Premium (₹1,299)</option>
+                    <option value="6_MONTH">6 Months Premium (₹2,199)</option>
+                    <option value="12_MONTH">12 Months Annual (₹4,199)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Opening Wallet Balance (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={openingWalletBalance}
+                    onChange={(e) => setOpeningWalletBalance(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center space-x-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!enableDoctorCommission}
+                    onChange={(e) => setEnableDoctorCommission(!e.target.checked)}
+                    className="h-4 w-4 rounded accent-amber-600"
+                  />
+                  <div>
+                    <p className="font-bold text-slate-800">Independent Lab Mode (No Doctor Commission)</p>
+                    <p className="text-[11px] text-slate-500">Some labs work independently and do not give referral commission to doctors.</p>
+                  </div>
+                </label>
+
+                <label className="flex items-center space-x-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowTechReportApproval}
+                    onChange={(e) => setAllowTechReportApproval(e.target.checked)}
+                    className="h-4 w-4 rounded accent-blue-600"
+                  />
+                  <div>
+                    <p className="font-bold text-slate-800">Allow Technical Staff to Sign-Off &amp; Print Reports</p>
+                    <p className="text-[11px] text-slate-500">Recommended for small/independent labs without a separate MD Pathologist.</p>
+                  </div>
+                </label>
+              </div>
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end space-x-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowAddLabModal(false)}
+                  className="px-4 py-2 border border-slate-300 bg-white rounded-xl font-bold text-slate-600 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreatingLab}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center space-x-2 cursor-pointer"
+                >
+                  {isCreatingLab ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                  <span>{isCreatingLab ? 'Provisioning Lab...' : 'Create Lab & Provision Workspace'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* WALLET ADJUST MODAL */}
+      {walletTargetLab && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h4 className="font-bold text-slate-800 text-sm">Wallet Adjustment — {walletTargetLab.labName}</h4>
+              <button onClick={() => setWalletTargetLab(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+            </div>
+            <form onSubmit={handleWalletAdjustSubmit} className="space-y-3 text-xs">
+              <div className="flex space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setWalletAction('CREDIT')}
+                  className={`flex-1 py-2 rounded-lg font-bold border cursor-pointer ${
+                    walletAction === 'CREDIT' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  + Credit Funds
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWalletAction('DEBIT')}
+                  className={`flex-1 py-2 rounded-lg font-bold border cursor-pointer ${
+                    walletAction === 'DEBIT' ? 'bg-rose-600 text-white border-rose-600' : 'bg-slate-50 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  - Deduct Funds
+                </button>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Amount (₹) *</label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  value={walletAmount}
+                  onChange={(e) => setWalletAmount(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Note / Reference</label>
+                <input
+                  type="text"
+                  value={walletNote}
+                  onChange={(e) => setWalletNote(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end space-x-2 pt-2">
+                <button type="button" onClick={() => setWalletTargetLab(null)} className="px-4 py-2 border rounded-lg font-bold cursor-pointer">Cancel</button>
+                <button type="submit" disabled={isAdjustingWallet} className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold cursor-pointer">
+                  {isAdjustingWallet ? 'Processing...' : 'Confirm Adjustment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

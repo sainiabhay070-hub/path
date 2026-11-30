@@ -13,6 +13,7 @@ interface ReportModalProps {
     phone?: string;
     email?: string;
     address?: string;
+    logoUrl?: string | null;
   };
 }
 
@@ -26,6 +27,10 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
   const labPhone = labSettings?.phone || '9876543210';
   const labEmail = labSettings?.email || 'central@citypathlab.com';
   const labAddress = labSettings?.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001';
+  const rawLogo = labSettings?.logoUrl || '';
+  const safeLogoUrl = /^(data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+|https?:\/\/[^\s"'<>]+)$/i.test(rawLogo)
+    ? rawLogo
+    : '';
   const pathologistName = order.approvedByName || 'Chief Consultant Pathologist';
 
   const isApproved = order.status === 'APPROVED' || order.status === 'COMPLETED';
@@ -99,7 +104,7 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
       <html>
         <head>
           <meta charset="utf-8">
-          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline';">
           <title>Medical_Report_${safeId}</title>
           <style>
             @page { size: A4 portrait; margin: 12mm; }
@@ -127,10 +132,13 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
         </head>
         <body>
           <div class="header-bar">
-            <div>
-              <h1 class="lab-title">${safeLabName}</h1>
-              <p class="lab-sub">ISO 15189:2022 & NABL Accredited Medical Laboratory</p>
-              <p class="lab-contact">${safeLabAddress} | Phone: ${safeLabPhone} | Email: ${safeLabEmail}</p>
+            <div style="display:flex; align-items:center; gap:10px;">
+              ${safeLogoUrl ? `<img src="${escapeHtml(safeLogoUrl)}" style="max-height:48px; max-width:90px; object-fit:contain;" />` : ''}
+              <div>
+                <h1 class="lab-title">${safeLabName}</h1>
+                <p class="lab-sub">ISO 15189:2022 & NABL Accredited Medical Laboratory</p>
+                <p class="lab-contact">${safeLabAddress} | Phone: ${safeLabPhone} | Email: ${safeLabEmail}</p>
+              </div>
             </div>
             <div style="text-align: right;">
               <div style="border: 1px solid #cbd5e1; padding: 4px 6px; border-radius: 4px; font-size: 9px;">
@@ -377,17 +385,22 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
             {/* A. LABORATORY LETTERHEAD */}
             <div className="border-b-2 border-slate-900 pb-3 mb-4">
               <div className="flex flex-wrap justify-between items-start gap-3">
-                <div className="min-w-0">
-                  <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight uppercase break-words">
-                    {labName}
-                  </h1>
-                  <p className="text-[10px] sm:text-xs font-semibold text-blue-600 mt-0.5">
-                    ISO 15189:2022 & NABL Accredited Medical Laboratory
-                  </p>
-                  <p className="text-[9px] sm:text-[10px] text-slate-500 mt-0.5 max-w-sm break-words">
-                    {labAddress}
-                    <br />Phone: {labPhone} | Email: {labEmail}
-                  </p>
+                <div className="flex items-center space-x-3 min-w-0">
+                  {safeLogoUrl && (
+                    <img src={safeLogoUrl} alt={labName} className="h-12 w-12 object-contain rounded border border-slate-200 p-0.5 bg-white shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight uppercase break-words">
+                      {labName}
+                    </h1>
+                    <p className="text-[10px] sm:text-xs font-semibold text-blue-600 mt-0.5">
+                      ISO 15189:2022 & NABL Accredited Medical Laboratory
+                    </p>
+                    <p className="text-[9px] sm:text-[10px] text-slate-500 mt-0.5 max-w-sm break-words">
+                      {labAddress}
+                      <br />Phone: {labPhone} | Email: {labEmail}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="text-right shrink-0">

@@ -7,6 +7,14 @@ import { orderMetaService } from './orderMetaService';
 import { employeeMetaService } from './employeeMetaService';
 import { catalogService } from './catalogService';
 import {
+  saasService,
+  SAAS_PLANS,
+  formatTenantSummary,
+  computeTenantSubscriptionState,
+  isRazorpayConfigured,
+  isValidLogoInput
+} from './saasService';
+import {
   securityHeadersMiddleware,
   sanitizePayloadMiddleware,
   corsOptions,
@@ -49,12 +57,16 @@ app.use(securityHeadersMiddleware);
 // Strict Whitelist CORS
 app.use(cors(corsOptions));
 
-// Strict 100KB JSON limit across API (only Admin PDF import endpoint accepts up to 12MB base64 JSON)
+// Strict 100KB JSON limit across API (PDF uploads accept up to 12MB; logo/settings up to 2MB)
 const defaultJsonParser = express.json({ limit: '100kb' });
+const logoJsonParser = express.json({ limit: '2mb' });
 const pdfUploadJsonParser = express.json({ limit: '12mb' });
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path === '/api/tests/upload-pdf') {
+  if (req.path === '/api/tests/upload-pdf' || req.path.startsWith('/api/super-admin/labs')) {
     return pdfUploadJsonParser(req, res, next);
+  }
+  if (req.path === '/api/settings') {
+    return logoJsonParser(req, res, next);
   }
   return defaultJsonParser(req, res, next);
 });
@@ -69,51 +81,32 @@ app.use(generalRateLimiter);
 app.use(authenticateOptional);
 
 // -------------------------------------------------------------
-// 2. DEFAULT SEED LAB, DOCTORS & SECURED STAFF ACCOUNTS
+// 2. MULTI-TENANT RESOLUTION, SUBSCRIPTION GUARD & SEED HELPERS
 // -------------------------------------------------------------
-let cachedTenant: any = null;
-
 async function getOrCreateDefaultTenant() {
-  if (cachedTenant && cachedTenant.branches && cachedTenant.branches.length > 0) {
-    return cachedTenant;
+  const lab = await saasService.getPrimaryCustomerLab();
+  if (!lab) {
+    throw new Error('Primary customer laboratory not initialized');
   }
+  return lab;
+}
 
-  let tenant = await prisma.tenant.findFirst({
-    include: { branches: true }
-  });
-
-  if (!tenant) {
-    tenant = await prisma.tenant.create({
-      data: {
-        labName: 'City Care Pathology & Diagnostics',
-        email: 'central@citypathlab.com',
-        phone: '9876543210',
-        licenseNo: 'NABL-2026-908',
-        branches: {
-          create: {
-            name: 'Central Lab Branch',
-            city: 'Delhi',
-            phone: '9876543210'
-          }
-        }
-      },
-      include: { branches: true }
-    });
-    console.log('🏥 Default Lab Tenant & Branch initialized on Cloud DB!');
-  } else if (!tenant.branches || tenant.branches.length === 0) {
-    const branch = await prisma.branch.create({
-      data: {
-        tenantId: tenant.id,
-        name: 'Central Lab Branch',
-        city: 'Delhi',
-        phone: '9876543210'
+async function resolveActiveLabTenant(req: AuthenticatedRequest) {
+  if (req.user?.tenantId) {
+    const t = await saasService.getTenantById(req.user.tenantId);
+    if (t && !t.isPlatformTenant) {
+      return t;
+    }
+    if (t && t.isPlatformTenant && req.user.role === 'SUPER_ADMIN') {
+      const explicitLabId = typeof req.headers['x-tenant-id'] === 'string' ? req.headers['x-tenant-id'].trim() : '';
+      if (explicitLabId) {
+        const target = await saasService.getTenantById(explicitLabId);
+        if (target && !target.isPlatformTenant) return target;
       }
-    });
-    tenant.branches = [branch];
-    console.log('🏥 Default Branch created for existing Tenant!');
+      return getOrCreateDefaultTenant();
+    }
   }
-  cachedTenant = tenant;
-  return tenant;
+  return getOrCreateDefaultTenant();
 }
 
 async function getOrCreateDefaultDoctors(tenantId: string) {
@@ -240,6 +233,7 @@ app.get('/api/health', (req: Request, res: Response) => {
 async function formatEmployeeResponse(
   user: {
     id: string;
+    tenantId?: string;
     name: string;
     email: string;
     role: any;
@@ -247,11 +241,14 @@ async function formatEmployeeResponse(
     isActive: boolean;
     createdAt: Date;
   },
-  preloadedHr?: any
+  preloadedHr?: any,
+  tenantRecord?: any
 ) {
   const hr = preloadedHr || (await employeeMetaService.getOrCreateProfile(user));
+  const tenantObj = tenantRecord || (user.tenantId ? await saasService.getTenantById(user.tenantId) : null);
   return {
     id: user.id,
+    tenantId: user.tenantId || null,
     name: user.name,
     email: user.email,
     role: user.role,
@@ -267,7 +264,8 @@ async function formatEmployeeResponse(
     salary: hr.salary,
     attendanceStatus: hr.attendanceStatus,
     lastLoginAt: hr.lastLoginAt || null,
-    lastLoginIp: hr.lastLoginIp || null
+    lastLoginIp: hr.lastLoginIp || null,
+    ...(tenantObj ? { tenant: formatTenantSummary(tenantObj) } : {})
   };
 }
 
@@ -277,17 +275,41 @@ function requireActiveAuth(req: AuthenticatedRequest, res: Response, next: NextF
       if (!req.user?.id) {
         return res.status(401).json({ success: false, error: 'Invalid session' });
       }
-      const invalidBefore = await employeeMetaService.getUserTokenInvalidBefore(req.user.id);
+      const verifyInDb = async () => {
+        const [invalidBefore, dbUser] = await Promise.all([
+          employeeMetaService.getUserTokenInvalidBefore(req.user!.id),
+          prisma.user.findUnique({
+            where: { id: req.user!.id },
+            select: {
+              id: true,
+              tenantId: true,
+              role: true,
+              isActive: true,
+              name: true,
+              email: true,
+              tenant: { select: { id: true, isActive: true, isPlatformTenant: true } }
+            }
+          })
+        ]);
+        return { invalidBefore, dbUser };
+      };
+
+      let authCheck;
+      try {
+        authCheck = await verifyInDb();
+      } catch (transientErr) {
+        // Neon serverless Postgres closes idle sockets cleanly; reconnect & retry once before failing
+        await prisma.$connect().catch(() => {});
+        authCheck = await verifyInDb();
+      }
+
+      const { invalidBefore, dbUser } = authCheck;
       if (invalidBefore && req.user.iat < invalidBefore) {
         return res.status(401).json({
           success: false,
           error: 'Session invalidated due to password reset, logout, or role update. Please sign in again.'
         });
       }
-      const dbUser = await prisma.user.findUnique({
-        where: { id: req.user.id },
-        select: { id: true, role: true, isActive: true, name: true, email: true }
-      });
       if (!dbUser) {
         return res.status(401).json({ success: false, error: 'Employee account no longer exists.' });
       }
@@ -297,21 +319,53 @@ function requireActiveAuth(req: AuthenticatedRequest, res: Response, next: NextF
           error: 'Employee account is suspended or awaiting Administrator approval.'
         });
       }
+      if (dbUser.tenant && !dbUser.tenant.isActive && dbUser.role !== 'SUPER_ADMIN') {
+        return res.status(403).json({
+          success: false,
+          error: 'This laboratory workspace has been suspended by the SaaS Administrator.'
+        });
+      }
+      req.user.tenantId = dbUser.tenantId;
       req.user.role = dbUser.role;
       req.user.name = dbUser.name;
       next();
-    } catch (err) {
+    } catch (err: any) {
+      console.error('requireActiveAuth error:', err?.message || err);
       return res.status(500).json({ success: false, error: 'Authentication verification failed' });
     }
   });
 }
 
-// -------------------------------------------------------------
-// 4. GET ALL ORDERS (Full Neon DB + Persistent Metadata)
-// -------------------------------------------------------------
-app.get('/api/orders', requireActiveAuth, async (req: Request, res: Response) => {
+async function requireActiveSubscription(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   try {
-    const tenant = await getOrCreateDefaultTenant();
+    if (req.user?.role === 'SUPER_ADMIN') return next();
+    const tenant = await resolveActiveLabTenant(req);
+    const sub = computeTenantSubscriptionState(tenant);
+    if (!tenant.isActive) {
+      return res.status(403).json({
+        success: false,
+        error: 'Laboratory subscription suspended by SaaS Administrator.'
+      });
+    }
+    if (!sub.isPlanActive) {
+      return res.status(402).json({
+        success: false,
+        code: 'SUBSCRIPTION_EXPIRED',
+        error: 'Your Lab Premium Plan has expired. Please recharge your Wallet and renew your plan (₹1,299 / ₹2,199 / ₹4,199) in the Wallet & Plan tab.'
+      });
+    }
+    next();
+  } catch (e) {
+    return res.status(500).json({ success: false, error: 'Subscription check failed' });
+  }
+}
+
+// -------------------------------------------------------------
+// 4. GET ALL ORDERS (Tenant-Isolated Neon DB + Metadata)
+// -------------------------------------------------------------
+app.get('/api/orders', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const tenant = await resolveActiveLabTenant(req);
 
     const [orders, metaMap] = await Promise.all([
       prisma.testOrder.findMany({
@@ -330,11 +384,10 @@ app.get('/api/orders', requireActiveAuth, async (req: Request, res: Response) =>
         },
         orderBy: { createdAt: 'desc' }
       }),
-      orderMetaService.getAllMetasMap()
+      orderMetaService.getAllMetasMap(tenant.id)
     ]);
 
     const formattedOrders = orders.map(o => {
-      // Retrieve persistent Cloud DB metadata (tests, observations, clinical notes)
       const meta = metaMap.get(o.orderNumber);
 
       const status = o.report?.status === 'APPROVED' ? 'APPROVED' : o.status;
@@ -352,8 +405,11 @@ app.get('/api/orders', requireActiveAuth, async (req: Request, res: Response) =>
         uhid: o.patient.uhid,
         patient: `${o.patient.fullName} (${o.patient.age}/${o.patient.gender[0]})`,
         phone: o.patient.phone,
-        doctor: o.doctor?.fullName || 'Self / Walk-in',
-        doctorCommission: o.doctor ? Math.round(((o.totalAmount || 0) * o.doctor.commissionPct) / 100) : 0,
+        doctor: tenant.enableDoctorCommission ? (o.doctor?.fullName || 'Self / Walk-in') : (o.doctor?.fullName || 'Independent Walk-in'),
+        doctorCommission:
+          tenant.enableDoctorCommission && o.doctor
+            ? Math.round(((o.totalAmount || 0) * o.doctor.commissionPct) / 100)
+            : 0,
         tests: meta?.tests || 'Complete Blood Count (CBC)',
         testsList: meta?.testsList || [],
         testResults: meta?.testResults || [],
@@ -378,11 +434,13 @@ app.get('/api/orders', requireActiveAuth, async (req: Request, res: Response) =>
 });
 
 // -------------------------------------------------------------
-// 5. CREATE NEW PATIENT & ORDER (Canonical Server Pricing & Validation)
+// 5. CREATE NEW PATIENT & ORDER (Canonical Server Pricing & Tenant Isolation)
 // -------------------------------------------------------------
-app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADMIN', 'PHLEBOTOMIST']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRole(['RECEPTIONIST', 'LAB_ADMIN', 'PHLEBOTOMIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { fullName, age, gender, phone, doctor, testsList, discount } = req.body;
+    const tenant = await resolveActiveLabTenant(req);
+    const branchId = tenant.branches[0]!.id;
 
     // 1. Input Sanitization & Strict Validation
     const cleanName = sanitizeString(fullName, 100);
@@ -395,19 +453,18 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
       return res.status(400).json({ success: false, error: 'Valid 10-13 digit mobile number is required' });
     }
 
-    // Resolve tests strictly against Neon PostgreSQL certified lab catalog (Never trust client prices!)
-    const canonicalTests = await catalogService.resolveCanonicalTestsFromDb(testsList);
+    // Resolve tests strictly against this Lab's Neon PostgreSQL catalog (Never trust client prices!)
+    const canonicalTests = await catalogService.resolveCanonicalTestsFromDb(tenant.id, testsList);
     if (canonicalTests.length === 0) {
       return res.status(400).json({
         success: false,
-        error: 'At least one valid diagnostic test from the certified lab catalog must be selected.'
+        error: 'At least one valid diagnostic test from this Lab catalog must be selected.'
       });
     }
 
     const subtotal = canonicalTests.reduce((sum, t) => sum + t.price, 0);
     const requestedDiscount = sanitizeNumber(discount, 0, subtotal, 0);
     const isAdmin = req.user!.role === 'LAB_ADMIN' || req.user!.role === 'SUPER_ADMIN';
-    // Non-admin front desk capped at 25% max discount
     const maxAllowedDiscount = isAdmin ? subtotal : Math.round(subtotal * 0.25);
     const cleanDiscount = Math.min(requestedDiscount, maxAllowedDiscount);
     const serverTotalAmount = Math.max(0, subtotal - cleanDiscount);
@@ -415,9 +472,6 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
     const cleanAge = Math.floor(sanitizeNumber(age, 1, 130, 30));
     const cleanGender = (gender === 'FEMALE' || gender === 'OTHER') ? gender : 'MALE';
     const cleanDoctor = sanitizeString(doctor, 100) || 'Self / Walk-in';
-
-    const tenant = await getOrCreateDefaultTenant();
-    const branchId = tenant.branches[0]!.id;
 
     // Prevent accidental rapid duplicate order submission (15s window for same patient phone, name & amount)
     const fifteenSecsAgo = new Date(Date.now() - 15000);
@@ -440,14 +494,15 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
       });
     }
 
-    // Cryptographically random IDs (Prevents predictable enumeration)
-    const uhid = `UHID-${crypto.randomInt(100000, 999999)}`;
-    const orderNumber = `ORD-${crypto.randomInt(100000, 999999)}`;
-    const barcode = `BAR-${crypto.randomInt(100000, 999999)}`;
+    // Cryptographically random IDs with Tenant prefix for multi-tenant isolation
+    const prefix = tenant.labCode === 'LAB01' ? '' : `${tenant.labCode}-`;
+    const uhid = `${prefix}UHID-${crypto.randomInt(100000, 999999)}`;
+    const orderNumber = `${prefix}ORD-${crypto.randomInt(100000, 999999)}`;
+    const barcode = `${prefix}BAR-${crypto.randomInt(100000, 999999)}`;
 
     // 2. Doctor matching
     let doctorId: string | null = null;
-    if (cleanDoctor && cleanDoctor !== 'Self / Walk-in') {
+    if (tenant.enableDoctorCommission && cleanDoctor && cleanDoctor !== 'Self / Walk-in') {
       const doc = await prisma.doctor.findFirst({
         where: { tenantId: tenant.id, fullName: cleanDoctor }
       });
@@ -497,12 +552,12 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
       }
     });
 
-    // 5. Auto-deduct reagents from inventory audit using canonical tests
-    const inventoryResult = await inventoryService.deductForOrder(orderNumber, cleanName, canonicalTests);
+    // 5. Auto-deduct reagents from Lab's isolated inventory audit
+    const inventoryResult = await inventoryService.deductForOrder(tenant.id, orderNumber, cleanName, canonicalTests);
 
-    // 6. Persist canonical ordered tests list in PostgreSQL OrderMetaRecord
+    // 6. Persist canonical ordered tests list in PostgreSQL OrderMetaRecord scoped to tenant
     const testsStr = canonicalTests.map((t) => t.name).join(', ');
-    await orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests);
+    await orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests, tenant.id);
 
     res.status(201).json({
       success: true,
@@ -510,7 +565,7 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
       uhid: patient.uhid,
       patient: `${patient.fullName} (${patient.age}/${patient.gender[0]})`,
       phone: patient.phone,
-      doctor: cleanDoctor,
+      doctor: tenant.enableDoctorCommission ? cleanDoctor : 'Independent Walk-in',
       tests: testsStr,
       testsList: canonicalTests,
       testResults: [],
@@ -532,11 +587,11 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
 // -------------------------------------------------------------
 // 6. RECORD RESULTS (Tenant-Scoped + Locked Report Guard)
 // -------------------------------------------------------------
-app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireRole(['TECHNICIAN', 'PATHOLOGIST', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireActiveSubscription, requireRole(['TECHNICIAN', 'PATHOLOGIST', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const orderNumber = sanitizeString(req.params.orderNumber, 50);
     const { results, notes } = req.body;
-    const tenant = await getOrCreateDefaultTenant();
+    const tenant = await resolveActiveLabTenant(req);
 
     const order = await prisma.testOrder.findFirst({
       where: { orderNumber, tenantId: tenant.id },
@@ -547,7 +602,7 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireRole(['TEC
       return res.status(404).json({ success: false, error: 'Order not found in this laboratory' });
     }
 
-    if (order.report?.status === 'APPROVED' && req.user!.role === 'TECHNICIAN') {
+    if (order.report?.status === 'APPROVED' && req.user!.role === 'TECHNICIAN' && !tenant.allowTechReportApproval) {
       return res.status(409).json({
         success: false,
         error: 'Report is already APPROVED and signed by Pathologist. Technicians cannot modify locked reports.'
@@ -580,7 +635,7 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireRole(['TEC
       normalHigh: sanitizeNumber(r.normalHigh, 0, 100000, 100)
     }));
 
-    await orderMetaService.saveResults(orderNumber, cleanResults, cleanNotes);
+    await orderMetaService.saveResults(orderNumber, cleanResults, cleanNotes, tenant.id);
 
     res.json({
       success: true,
@@ -595,12 +650,19 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireRole(['TEC
 });
 
 // -------------------------------------------------------------
-// 7. APPROVE REPORT (Tenant-Scoped Pathologist Digital Signature)
+// 7. APPROVE REPORT (Tenant-Scoped Pathologist / Owner / Optional Tech Sign-Off)
 // -------------------------------------------------------------
-app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireRole(['PATHOLOGIST', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireActiveSubscription, requireRole(['PATHOLOGIST', 'LAB_ADMIN', 'TECHNICIAN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const orderNumber = sanitizeString(req.params.orderNumber, 50);
-    const tenant = await getOrCreateDefaultTenant();
+    const tenant = await resolveActiveLabTenant(req);
+
+    if (req.user!.role === 'TECHNICIAN' && !tenant.allowTechReportApproval) {
+      return res.status(403).json({
+        success: false,
+        error: 'Access forbidden. Technician report sign-off is disabled for this Laboratory; Pathologist or Lab Owner signature required.'
+      });
+    }
 
     const existingOrder = await prisma.testOrder.findFirst({
       where: { orderNumber, tenantId: tenant.id }
@@ -620,24 +682,24 @@ app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireRole(['PAT
               status: 'APPROVED',
               approvedById: req.user?.id || null,
               approvedAt: new Date(),
-              qrCodeVerificationUrl: `https://citycarepathlab.com/verify/${orderNumber}`
+              qrCodeVerificationUrl: `https://plms-saas.app/verify/${tenant.labCode}/${orderNumber}`
             },
             update: {
               status: 'APPROVED',
               approvedById: req.user?.id || null,
               approvedAt: new Date(),
-              qrCodeVerificationUrl: `https://citycarepathlab.com/verify/${orderNumber}`
+              qrCodeVerificationUrl: `https://plms-saas.app/verify/${tenant.labCode}/${orderNumber}`
             }
           }
         }
       }
     });
 
-    await orderMetaService.saveApprovalMeta(orderNumber, req.user!.name);
+    await orderMetaService.saveApprovalMeta(orderNumber, req.user!.name, tenant.id);
 
     res.json({
       success: true,
-      message: 'Report approved & digitally signed by Pathologist!',
+      message: `Report approved & digitally signed by ${req.user!.name}!`,
       orderNumber: order.orderNumber,
       approvedByName: req.user!.name,
       status: 'APPROVED'
@@ -649,7 +711,7 @@ app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireRole(['PAT
 });
 
 // -------------------------------------------------------------
-// 8. DANGER ZONE: CLEAN ALL TEST DATA (Zero-Trust Admin Password Re-Auth)
+// 8. DANGER ZONE: CLEAN TENANT ORDERS ONLY (Zero Cross-Lab Wipe!)
 // -------------------------------------------------------------
 app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -664,6 +726,7 @@ app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requir
     const adminUser = await prisma.user.findUnique({ where: { id: req.user!.id } });
     if (!adminUser || !verifyPassword(adminPassword, adminUser.passwordHash)) {
       await employeeMetaService.recordAudit({
+        tenantId: req.user!.tenantId || null,
         userId: req.user!.id,
         employeeName: req.user!.name,
         email: req.user!.email,
@@ -678,31 +741,38 @@ app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requir
       });
     }
 
-    const tenant = await getOrCreateDefaultTenant();
-    await prisma.report.deleteMany({});
-    await prisma.testResult.deleteMany({});
-    await prisma.sample.deleteMany({});
-    await prisma.testOrderItem.deleteMany({});
-    await prisma.testOrder.deleteMany({});
-    await prisma.patient.deleteMany({});
+    const tenant = await resolveActiveLabTenant(req);
+    const tenantOrderIds = (
+      await prisma.testOrder.findMany({ where: { tenantId: tenant.id }, select: { id: true } })
+    ).map((o) => o.id);
+
+    if (tenantOrderIds.length > 0) {
+      await prisma.report.deleteMany({ where: { orderId: { in: tenantOrderIds } } });
+      await prisma.testResult.deleteMany({ where: { orderId: { in: tenantOrderIds } } });
+      await prisma.sample.deleteMany({ where: { orderId: { in: tenantOrderIds } } });
+      await prisma.testOrderItem.deleteMany({ where: { orderId: { in: tenantOrderIds } } });
+    }
+    await prisma.testOrder.deleteMany({ where: { tenantId: tenant.id } });
+    await prisma.patient.deleteMany({ where: { tenantId: tenant.id } });
     await prisma.doctor.updateMany({ where: { tenantId: tenant.id }, data: { paidCommission: 0 } });
 
-    await inventoryService.resetInventory();
-    await orderMetaService.resetAll();
+    await inventoryService.resetInventory(tenant.id);
+    await orderMetaService.resetAll(tenant.id);
 
     await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
       userId: req.user!.id,
       employeeName: req.user!.name,
       email: req.user!.email,
       role: req.user!.role,
       action: 'STATUS_CHANGED',
-      details: 'Executed full test database & inventory reset after password verification',
+      details: `Executed test orders & inventory reset for ${tenant.labName} after password verification`,
       ipAddress: getSafeClientIp(req)
     });
 
     res.json({
       success: true,
-      message: 'All test data deleted and inventory reset under password-verified Administrator session.'
+      message: `All orders cleared and inventory reset safely for ${tenant.labName}.`
     });
   } catch (error) {
     console.error('Error cleaning database:', error);
@@ -715,8 +785,10 @@ app.delete('/api/orders/clean-all', requireActiveAuth, dangerRateLimiter, requir
 // -------------------------------------------------------------
 app.get('/api/doctors', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const tenant = await getOrCreateDefaultTenant();
-    await getOrCreateDefaultDoctors(tenant.id);
+    const tenant = await resolveActiveLabTenant(req);
+    if (tenant.labCode === 'LAB01') {
+      await getOrCreateDefaultDoctors(tenant.id);
+    }
 
     const doctors = await prisma.doctor.findMany({
       where: { tenantId: tenant.id },
@@ -729,8 +801,8 @@ app.get('/api/doctors', requireActiveAuth, async (req: AuthenticatedRequest, res
     const formatted = doctors.map(d => {
       const totalOrders = d.orders.length;
       const totalBilled = d.orders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
-      const totalCommission = Math.round((totalBilled * d.commissionPct) / 100);
-      const paidCommission = Math.round(d.paidCommission || 0);
+      const totalCommission = tenant.enableDoctorCommission ? Math.round((totalBilled * d.commissionPct) / 100) : 0;
+      const paidCommission = tenant.enableDoctorCommission ? Math.round(d.paidCommission || 0) : 0;
       const balanceCommission = Math.max(0, totalCommission - paidCommission);
       return {
         id: d.id,
@@ -738,7 +810,7 @@ app.get('/api/doctors', requireActiveAuth, async (req: AuthenticatedRequest, res
         degree: d.degree || '',
         hospital: d.hospital || '',
         phone: d.phone || '',
-        commissionPct: d.commissionPct,
+        commissionPct: tenant.enableDoctorCommission ? d.commissionPct : 0,
         totalOrders,
         totalBilled,
         totalCommission,
@@ -754,9 +826,10 @@ app.get('/api/doctors', requireActiveAuth, async (req: AuthenticatedRequest, res
   }
 });
 
-app.post('/api/doctors', requireActiveAuth, requireRole(['LAB_ADMIN', 'RECEPTIONIST']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/doctors', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'RECEPTIONIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { fullName, degree, hospital, phone, commissionPct } = req.body;
+    const tenant = await resolveActiveLabTenant(req);
 
     const cleanName = sanitizeString(fullName, 100);
     if (!cleanName) {
@@ -769,9 +842,7 @@ app.post('/api/doctors', requireActiveAuth, requireRole(['LAB_ADMIN', 'RECEPTION
     if (cleanPhone && cleanPhone !== '—' && !validatePhone(cleanPhone)) {
       return res.status(400).json({ success: false, error: 'Invalid doctor phone number (10-13 digits required)' });
     }
-    const cleanCommission = sanitizeNumber(commissionPct, 0, 100, 15);
-
-    const tenant = await getOrCreateDefaultTenant();
+    const cleanCommission = tenant.enableDoctorCommission ? sanitizeNumber(commissionPct, 0, 100, 15) : 0;
 
     const existingDoc = await prisma.doctor.findFirst({
       where: {
@@ -807,7 +878,14 @@ app.post('/api/doctors', requireActiveAuth, requireRole(['LAB_ADMIN', 'RECEPTION
 app.post('/api/doctors/:id/payout', requireActiveAuth, requireRole(['LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 100);
-    const tenant = await getOrCreateDefaultTenant();
+    const tenant = await resolveActiveLabTenant(req);
+
+    if (!tenant.enableDoctorCommission) {
+      return res.status(403).json({
+        success: false,
+        error: 'Doctor Commission module is turned OFF for this Independent Laboratory.'
+      });
+    }
 
     const doctor = await prisma.doctor.findFirst({
       where: { id, tenantId: tenant.id },
@@ -836,6 +914,7 @@ app.post('/api/doctors/:id/payout', requireActiveAuth, requireRole(['LAB_ADMIN']
     });
 
     await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
       userId: req.user!.id,
       employeeName: req.user!.name,
       email: req.user!.email,
@@ -858,11 +937,12 @@ app.post('/api/doctors/:id/payout', requireActiveAuth, requireRole(['LAB_ADMIN']
 });
 
 // -------------------------------------------------------------
-// 10. INVENTORY MANAGEMENT (Reagents, Vials & Low Stock Alerts)
+// 10. INVENTORY MANAGEMENT (Tenant-Isolated Reagents, Vials & Low Stock)
 // -------------------------------------------------------------
 app.get('/api/inventory', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const state = await inventoryService.getInventory();
+    const tenant = await resolveActiveLabTenant(req);
+    const state = await inventoryService.getInventory(tenant.id);
     const lowStockCount = state.items.filter(i => i.currentStock <= i.reorderLevel).length;
     const totalStockValue = Math.round(state.items.reduce((sum, i) => sum + (i.currentStock * i.costPerUnit), 0));
 
@@ -881,15 +961,16 @@ app.get('/api/inventory', requireActiveAuth, async (req: AuthenticatedRequest, r
   }
 });
 
-app.post('/api/inventory/refill', requireActiveAuth, requireRole(['TECHNICIAN', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/inventory/refill', requireActiveAuth, requireActiveSubscription, requireRole(['TECHNICIAN', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { itemId, quantity } = req.body;
-    const cleanItemId = sanitizeString(itemId, 50);
+    const tenant = await resolveActiveLabTenant(req);
+    const cleanItemId = sanitizeString(itemId, 80);
     const qty = Math.floor(sanitizeNumber(quantity, 1, 10000, 50));
 
-    const updated = await inventoryService.refillStock(cleanItemId, qty);
+    const updated = await inventoryService.refillStock(tenant.id, cleanItemId, qty);
     if (!updated) {
-      return res.status(404).json({ success: false, error: 'Inventory item not found' });
+      return res.status(404).json({ success: false, error: 'Inventory item not found in this laboratory' });
     }
 
     res.json({ success: true, message: `Refilled +${qty} stock successfully!`, item: updated });
@@ -910,14 +991,17 @@ function getClientIp(req: Request): string {
 
 async function listEmployeesHandler(req: AuthenticatedRequest, res: Response) {
   try {
-    const tenant = await getOrCreateDefaultTenant();
-    await getOrCreateDefaultStaffUsers(tenant.id);
+    const tenant = await resolveActiveLabTenant(req);
+    if (tenant.labCode === 'LAB01') {
+      await getOrCreateDefaultStaffUsers(tenant.id);
+    }
 
     const [users, hrMap] = await Promise.all([
       prisma.user.findMany({
-        where: { tenantId: tenant.id },
+        where: { tenantId: tenant.id, role: { not: 'SUPER_ADMIN' } },
         select: {
           id: true,
+          tenantId: true,
           name: true,
           email: true,
           role: true,
@@ -931,7 +1015,7 @@ async function listEmployeesHandler(req: AuthenticatedRequest, res: Response) {
     ]);
 
     const formatted = await Promise.all(
-      users.map(u => formatEmployeeResponse(u, hrMap.get(u.id)))
+      users.map(u => formatEmployeeResponse(u, hrMap.get(u.id), tenant))
     );
     res.json(formatted);
   } catch (error) {
@@ -955,7 +1039,8 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       shift,
       joiningDate,
       salary,
-      attendanceStatus
+      attendanceStatus,
+      labCode
     } = req.body;
 
     if (!name || !email || !password || !role) {
@@ -992,8 +1077,25 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       return res.status(400).json({ success: false, error: pwdCheck.error });
     }
 
-    const tenant = await getOrCreateDefaultTenant();
-    await getOrCreateDefaultStaffUsers(tenant.id);
+    let tenant: any = null;
+    if (isCallerAdmin && req.user) {
+      tenant = await resolveActiveLabTenant(req);
+    } else if (labCode && typeof labCode === 'string') {
+      const foundLab = await prisma.tenant.findFirst({
+        where: { labCode: sanitizeString(labCode, 20).toUpperCase(), isPlatformTenant: false },
+        include: { branches: true }
+      });
+      if (!foundLab) {
+        return res.status(404).json({ success: false, error: `Laboratory code "${labCode}" not found.` });
+      }
+      tenant = foundLab;
+    } else {
+      tenant = await getOrCreateDefaultTenant();
+    }
+
+    if (tenant.labCode === 'LAB01') {
+      await getOrCreateDefaultStaffUsers(tenant.id);
+    }
 
     const existingUser = await prisma.user.findFirst({
       where: { email: cleanEmail }
@@ -1003,8 +1105,6 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       return res.status(409).json({ success: false, error: 'An employee account with this email already exists' });
     }
 
-    // SECURITY DEFENSE: Public self-registration requires Admin verification (isActive: false)
-    // before accessing patient medical records (PHI). Only authenticated Admins activate immediately.
     const shouldActivateImmediately = isCallerAdmin;
 
     const newUser = await prisma.user.create({
@@ -1033,6 +1133,7 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
     const createdProfile = await employeeMetaService.upsertProfile(newUser, hrUpdates);
 
     await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
       userId: newUser.id,
       employeeName: newUser.name,
       email: newUser.email,
@@ -1062,6 +1163,7 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
 
     const token = createAuthToken({
       id: newUser.id,
+      tenantId: newUser.tenantId,
       name: newUser.name,
       email: newUser.email,
       role: newUser.role
@@ -1072,7 +1174,7 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
       pendingApproval: false,
       message: `${cleanRole} employee account registered & activated successfully`,
       token,
-      user: await formatEmployeeResponse(newUser, createdProfile)
+      user: await formatEmployeeResponse(newUser, createdProfile, tenant)
     });
   } catch (error) {
     console.error('Employee registration error:', error);
@@ -1087,12 +1189,14 @@ app.get('/api/auth/me', requireActiveAuth, async (req: AuthenticatedRequest, res
       where: { id: req.user!.id },
       select: {
         id: true,
+        tenantId: true,
         name: true,
         email: true,
         role: true,
         signatureUrl: true,
         isActive: true,
-        createdAt: true
+        createdAt: true,
+        tenant: { include: { branches: true } }
       }
     });
 
@@ -1100,7 +1204,7 @@ app.get('/api/auth/me', requireActiveAuth, async (req: AuthenticatedRequest, res
       return res.status(401).json({ success: false, error: 'Employee session invalid' });
     }
 
-    res.json({ success: true, user: await formatEmployeeResponse(user) });
+    res.json({ success: true, user: await formatEmployeeResponse(user, undefined, user.tenant) });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to verify active session' });
   }
@@ -1111,6 +1215,7 @@ app.post('/api/auth/logout', requireActiveAuth, async (req: AuthenticatedRequest
   if (req.user) {
     await revokeAuthToken(req.user);
     await employeeMetaService.recordAudit({
+      tenantId: req.user.tenantId || null,
       userId: req.user.id,
       employeeName: req.user.name,
       email: req.user.email,
@@ -1123,7 +1228,7 @@ app.post('/api/auth/logout', requireActiveAuth, async (req: AuthenticatedRequest
   res.json({ success: true, message: 'Logged out and session token invalidated.' });
 });
 
-// Strict Employee Authentication Login (PBKDF2 + Account Lockout + Active Check)
+// Universal SaaS Multi-Tenant Employee & Super Admin Login (PBKDF2 + Lockout + Tenant Suspension Check)
 app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response) => {
   const clientIp = getClientIp(req);
   try {
@@ -1133,11 +1238,10 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
     if (!cleanEmail || typeof password !== 'string' || !password) {
       return res.status(400).json({
         success: false,
-        error: 'Both employee email and password are required for authentication'
+        error: 'Both email and password are required for authentication'
       });
     }
 
-    // Check per-account brute-force lockout BEFORE querying passwords
     const lock = checkAccountLockout(cleanEmail);
     if (lock.locked) {
       return res.status(429).json({
@@ -1147,14 +1251,13 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
       });
     }
 
-    const tenant = await getOrCreateDefaultTenant();
-    await getOrCreateDefaultStaffUsers(tenant.id);
+    await saasService.ensureSaaSBootstrapped();
+    const defaultLab = await getOrCreateDefaultTenant();
+    await getOrCreateDefaultStaffUsers(defaultLab.id);
 
-    const user = await prisma.user.findFirst({
-      where: {
-        tenantId: tenant.id,
-        email: cleanEmail
-      }
+    const user = await prisma.user.findUnique({
+      where: { email: cleanEmail },
+      include: { tenant: { include: { branches: true } } }
     });
 
     if (!user) {
@@ -1169,8 +1272,16 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
       return res.status(401).json({ success: false, error: 'Invalid employee email or password' });
     }
 
+    if (user.tenant && !user.tenant.isActive && user.role !== 'SUPER_ADMIN') {
+      return res.status(403).json({
+        success: false,
+        error: 'This laboratory account has been suspended by the SaaS Super Administrator.'
+      });
+    }
+
     if (!user.isActive) {
       await employeeMetaService.recordAudit({
+        tenantId: user.tenantId,
         userId: user.id,
         employeeName: user.name,
         email: user.email,
@@ -1188,6 +1299,7 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
     if (!verifyPassword(password, user.passwordHash)) {
       const failStatus = recordAccountLoginFailure(cleanEmail);
       await employeeMetaService.recordAudit({
+        tenantId: user.tenantId,
         userId: user.id,
         employeeName: user.name,
         email: user.email,
@@ -1214,17 +1326,19 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
     });
 
     await employeeMetaService.recordAudit({
+      tenantId: user.tenantId,
       userId: user.id,
       employeeName: user.name,
       email: user.email,
       role: user.role,
       action: 'LOGIN_SUCCESS',
-      details: `Authenticated successfully into ${user.role} workspace`,
+      details: `Authenticated into ${user.tenant?.labName || 'PLMS'} (${user.role})`,
       ipAddress: clientIp
     });
 
     const token = createAuthToken({
       id: user.id,
+      tenantId: user.tenantId,
       name: user.name,
       email: user.email,
       role: user.role
@@ -1233,7 +1347,7 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
     res.json({
       success: true,
       token,
-      user: await formatEmployeeResponse(user, updatedHr)
+      user: await formatEmployeeResponse(user, updatedHr, user.tenant)
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -1248,17 +1362,18 @@ app.get('/api/auth/staff', requireActiveAuth, listEmployeesHandler);
 app.get('/api/employees', requireActiveAuth, listEmployeesHandler);
 app.post('/api/employees', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), registerEmployeeHandler);
 
-// Audit Logs (Admin Only) - placed before :id param routes
+// Audit Logs (Admin Only, strictly tenant-scoped) - placed before :id param routes
 app.get('/api/employees/audit-logs', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const logs = await employeeMetaService.getAuditLogs(100);
+    const scopeTenantId = req.user!.role === 'SUPER_ADMIN' ? undefined : req.user!.tenantId;
+    const logs = await employeeMetaService.getAuditLogs(100, scopeTenantId);
     res.json(logs);
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to load security audit logs' });
   }
 });
 
-// Update Employee Profile, Role, HR Metadata, or Active/Suspended Status (Admin Only)
+// Update Employee Profile, Role, HR Metadata, or Active/Suspended Status (Admin Only within Lab)
 app.put('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 100);
@@ -1277,8 +1392,8 @@ app.put('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPE
     } = req.body;
 
     const existing = await prisma.user.findUnique({ where: { id } });
-    if (!existing) {
-      return res.status(404).json({ success: false, error: 'Employee not found' });
+    if (!existing || (req.user!.role !== 'SUPER_ADMIN' && existing.tenantId !== req.user!.tenantId)) {
+      return res.status(404).json({ success: false, error: 'Employee not found in your laboratory' });
     }
 
     if (req.user!.id === id && isActive === false) {
@@ -1328,6 +1443,7 @@ app.put('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPE
     }
 
     await employeeMetaService.recordAudit({
+      tenantId: updatedUser.tenantId,
       userId: updatedUser.id,
       employeeName: updatedUser.name,
       email: updatedUser.email,
@@ -1350,7 +1466,7 @@ app.put('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPE
   }
 });
 
-// Update Attendance / Duty Status (Admin or Self)
+// Update Attendance / Duty Status (Admin or Self within same Lab)
 app.put('/api/employees/:id/attendance', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 100);
@@ -1366,8 +1482,8 @@ app.put('/api/employees/:id/attendance', requireActiveAuth, async (req: Authenti
     }
 
     const user = await prisma.user.findUnique({ where: { id } });
-    if (!user) {
-      return res.status(404).json({ success: false, error: 'Employee not found' });
+    if (!user || (req.user!.role !== 'SUPER_ADMIN' && user.tenantId !== req.user!.tenantId)) {
+      return res.status(404).json({ success: false, error: 'Employee not found in your laboratory' });
     }
 
     const updatedHr = await employeeMetaService.upsertProfile(user, { attendanceStatus });
@@ -1377,7 +1493,7 @@ app.put('/api/employees/:id/attendance', requireActiveAuth, async (req: Authenti
   }
 });
 
-// Reset / Change Employee Password (Admin or Self)
+// Reset / Change Employee Password (Admin or Self within same Lab)
 app.put('/api/employees/:id/reset-password', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 100);
@@ -1394,8 +1510,8 @@ app.put('/api/employees/:id/reset-password', requireActiveAuth, async (req: Auth
     }
 
     const target = await prisma.user.findUnique({ where: { id } });
-    if (!target) {
-      return res.status(404).json({ success: false, error: 'Employee not found' });
+    if (!target || (req.user!.role !== 'SUPER_ADMIN' && target.tenantId !== req.user!.tenantId)) {
+      return res.status(404).json({ success: false, error: 'Employee not found in your laboratory' });
     }
 
     if (!isAdmin) {
@@ -1409,11 +1525,11 @@ app.put('/api/employees/:id/reset-password', requireActiveAuth, async (req: Auth
       data: { passwordHash: hashPassword(newPassword) }
     });
 
-    // Invalidate all previously issued session tokens & clear brute-force lockout
     await employeeMetaService.revokeUserTokensBefore(id);
     clearAccountLockout(target.email);
 
     await employeeMetaService.recordAudit({
+      tenantId: target.tenantId,
       userId: target.id,
       employeeName: target.name,
       email: target.email,
@@ -1430,7 +1546,7 @@ app.put('/api/employees/:id/reset-password', requireActiveAuth, async (req: Auth
   }
 });
 
-// Delete Employee Account (Admin Only)
+// Delete Employee Account (Admin Only within same Lab)
 app.delete('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 100);
@@ -1439,11 +1555,10 @@ app.delete('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'S
     }
 
     const existing = await prisma.user.findUnique({ where: { id } });
-    if (!existing) {
-      return res.status(404).json({ success: false, error: 'Employee not found' });
+    if (!existing || (req.user!.role !== 'SUPER_ADMIN' && existing.tenantId !== req.user!.tenantId)) {
+      return res.status(404).json({ success: false, error: 'Employee not found in your laboratory' });
     }
 
-    // Safely detach any reports approved by this user before deletion
     await prisma.report.updateMany({
       where: { approvedById: id },
       data: { approvedById: null }
@@ -1453,6 +1568,7 @@ app.delete('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'S
     await employeeMetaService.deleteProfile(id);
 
     await employeeMetaService.recordAudit({
+      tenantId: existing.tenantId,
       employeeName: existing.name,
       email: existing.email,
       role: existing.role,
@@ -1469,18 +1585,12 @@ app.delete('/api/employees/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'S
 });
 
 // -------------------------------------------------------------
-// 11B. LABORATORY PROFILE & REPORT LETTERHEAD SETTINGS (PostgreSQL Tenant)
+// 11B. LABORATORY PROFILE, LOGO, REPORT & INDEPENDENT MODE SETTINGS
 // -------------------------------------------------------------
 app.get('/api/settings', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const tenant = await getOrCreateDefaultTenant();
-    res.json({
-      labName: tenant.labName,
-      licenseNo: tenant.licenseNo || 'NABL-2026-908',
-      phone: tenant.phone || '9876543210',
-      email: tenant.email || 'central@citypathlab.com',
-      address: tenant.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001'
-    });
+    const tenant = await resolveActiveLabTenant(req);
+    res.json(formatTenantSummary(tenant));
   } catch (error) {
     console.error('Settings fetch error:', error);
     res.status(500).json({ success: false, error: 'Failed to load lab settings' });
@@ -1489,20 +1599,33 @@ app.get('/api/settings', requireActiveAuth, async (req: AuthenticatedRequest, re
 
 app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { labName, licenseNo, phone, email, address } = req.body;
-    const tenant = await getOrCreateDefaultTenant();
+    const {
+      labName,
+      licenseNo,
+      phone,
+      email,
+      address,
+      logoUrl,
+      enableDoctorCommission,
+      allowTechReportApproval
+    } = req.body;
+    const tenant = await resolveActiveLabTenant(req);
 
-    const cleanLabName = sanitizeString(labName, 140);
+    const cleanLabName = labName !== undefined ? sanitizeString(labName, 140) : tenant.labName;
     if (!cleanLabName || cleanLabName.length < 3) {
       return res.status(400).json({ success: false, error: 'Laboratory display name must be at least 3 characters' });
     }
-    const cleanPhone = sanitizeString(phone, 20);
+    const cleanPhone = phone !== undefined ? sanitizeString(phone, 20) : tenant.phone;
     if (!validatePhone(cleanPhone)) {
       return res.status(400).json({ success: false, error: 'Valid 10-13 digit emergency contact phone is required' });
     }
-    const cleanLicense = sanitizeString(licenseNo, 80) || tenant.licenseNo || 'NABL-2026-908';
-    const cleanEmail = sanitizeString(email, 120) || tenant.email;
-    const cleanAddress = sanitizeString(address, 250) || tenant.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001';
+    if (logoUrl !== undefined && !isValidLogoInput(logoUrl)) {
+      return res.status(400).json({ success: false, error: 'Logo must be a valid image URL or PNG/JPG under 250 KB' });
+    }
+
+    const cleanLicense = licenseNo !== undefined ? (sanitizeString(licenseNo, 80) || tenant.licenseNo) : tenant.licenseNo;
+    const cleanEmail = email !== undefined ? (sanitizeString(email, 120) || tenant.email) : tenant.email;
+    const cleanAddress = address !== undefined ? (sanitizeString(address, 250) || tenant.address) : tenant.address;
 
     const updated = await prisma.tenant.update({
       where: { id: tenant.id },
@@ -1511,32 +1634,29 @@ app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADM
         licenseNo: cleanLicense,
         phone: cleanPhone,
         email: cleanEmail,
-        address: cleanAddress
+        address: cleanAddress,
+        ...(logoUrl !== undefined ? { logoUrl: logoUrl ? String(logoUrl).trim() : null } : {}),
+        ...(typeof enableDoctorCommission === 'boolean' ? { enableDoctorCommission } : {}),
+        ...(typeof allowTechReportApproval === 'boolean' ? { allowTechReportApproval } : {})
       },
       include: { branches: true }
     });
-    cachedTenant = updated;
 
     await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
       userId: req.user!.id,
       employeeName: req.user!.name,
       email: req.user!.email,
       role: req.user!.role,
       action: 'PROFILE_UPDATED',
-      details: `Updated Laboratory Profile & Report Header settings (${updated.labName})`,
+      details: `Updated Lab Settings (${updated.labName} | DocComm: ${updated.enableDoctorCommission ? 'ON' : 'OFF'} | TechApprove: ${updated.allowTechReportApproval ? 'ON' : 'OFF'})`,
       ipAddress: getClientIp(req)
     });
 
     res.json({
       success: true,
       message: 'Laboratory settings saved permanently to Cloud PostgreSQL!',
-      settings: {
-        labName: updated.labName,
-        licenseNo: updated.licenseNo || '',
-        phone: updated.phone,
-        email: updated.email,
-        address: updated.address || ''
-      }
+      settings: formatTenantSummary(updated)
     });
   } catch (error) {
     console.error('Settings update error:', error);
@@ -1545,7 +1665,7 @@ app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADM
 });
 
 // -------------------------------------------------------------
-// 11C. DIAGNOSTIC TEST CATALOG, SHORT-FORM SEARCH & ADMIN PDF IMPORT
+// 11C. DIAGNOSTIC TEST CATALOG, SHORT-FORM SEARCH & ADMIN PDF IMPORT (Per-Lab Isolated)
 // -------------------------------------------------------------
 app.get('/api/tests', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -1553,7 +1673,8 @@ app.get('/api/tests', requireActiveAuth, async (req: AuthenticatedRequest, res: 
     const category = typeof req.query.category === 'string' ? sanitizeString(req.query.category, 80) : '';
     const subCategory = typeof req.query.subCategory === 'string' ? sanitizeString(req.query.subCategory, 80) : '';
 
-    const allTests = await catalogService.getAllTests();
+    const tenant = await resolveActiveLabTenant(req);
+    const allTests = await catalogService.getAllTests(tenant.id);
     const categories = catalogService.buildCategorySummary(allTests);
     const filtered = catalogService.filterAndRankTests(allTests, q, category, subCategory);
 
@@ -1569,13 +1690,14 @@ app.get('/api/tests', requireActiveAuth, async (req: AuthenticatedRequest, res: 
   }
 });
 
-app.post('/api/tests/upload-pdf', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/tests/upload-pdf', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { filename, pdfBase64 } = req.body || {};
     if (!pdfBase64 || typeof pdfBase64 !== 'string') {
       return res.status(400).json({ success: false, error: 'PDF file data (pdfBase64) is required.' });
     }
 
+    const tenant = await resolveActiveLabTenant(req);
     const cleanFilename = sanitizeString(filename || 'uploaded-tests.pdf', 120) || 'uploaded-tests.pdf';
     const base64Payload = pdfBase64.includes('base64,')
       ? pdfBase64.split('base64,').pop() || ''
@@ -1586,15 +1708,16 @@ app.post('/api/tests/upload-pdf', requireActiveAuth, requireRole(['LAB_ADMIN', '
       return res.status(413).json({ success: false, error: 'PDF file exceeds 8 MB maximum upload limit.' });
     }
 
-    const importSummary = await catalogService.parseAndImportPdf(buffer, cleanFilename);
+    const importSummary = await catalogService.parseAndImportPdf(buffer, cleanFilename, tenant.id);
 
     await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
       userId: req.user!.id,
       employeeName: req.user!.name,
       email: req.user!.email,
       role: req.user!.role,
       action: 'STATUS_CHANGED',
-      details: `Uploaded Test Catalog PDF "${cleanFilename}": ${importSummary.totalExtracted} tests auto-organized (${importSummary.inserted} added, ${importSummary.updated} updated)`,
+      details: `Uploaded Test Catalog PDF "${cleanFilename}" for ${tenant.labName}: ${importSummary.totalExtracted} tests auto-organized (${importSummary.inserted} added, ${importSummary.updated} updated)`,
       ipAddress: getClientIp(req)
     });
 
@@ -1612,7 +1735,7 @@ app.post('/api/tests/upload-pdf', requireActiveAuth, requireRole(['LAB_ADMIN', '
   }
 });
 
-app.post('/api/tests', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/tests', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { code, name, category, subCategory, aliases, price, vial, tat } = req.body || {};
     const cleanCode = sanitizeString(code, 30).toUpperCase();
@@ -1621,17 +1744,21 @@ app.post('/api/tests', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN
       return res.status(400).json({ success: false, error: 'Both test code and test name are required.' });
     }
 
+    const tenant = await resolveActiveLabTenant(req);
     const cleanPrice = price !== undefined && price !== '' ? sanitizeNumber(price, 10, 100000, 250) : undefined;
-    const saved = await catalogService.upsertCustomTest({
-      code: cleanCode,
-      name: cleanName,
-      category: category ? sanitizeString(category, 80) : undefined,
-      subCategory: subCategory ? sanitizeString(subCategory, 80) : undefined,
-      aliases: aliases ? sanitizeString(aliases, 250) : undefined,
-      price: cleanPrice,
-      vial: vial ? sanitizeString(vial, 80) : undefined,
-      tat: tat ? sanitizeString(tat, 40) : undefined
-    });
+    const saved = await catalogService.upsertCustomTest(
+      {
+        code: cleanCode,
+        name: cleanName,
+        category: category ? sanitizeString(category, 80) : undefined,
+        subCategory: subCategory ? sanitizeString(subCategory, 80) : undefined,
+        aliases: aliases ? sanitizeString(aliases, 250) : undefined,
+        price: cleanPrice,
+        vial: vial ? sanitizeString(vial, 80) : undefined,
+        tat: tat ? sanitizeString(tat, 40) : undefined
+      },
+      tenant.id
+    );
 
     res.status(201).json({ success: true, test: saved });
   } catch (error) {
@@ -1640,11 +1767,12 @@ app.post('/api/tests', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN
   }
 });
 
-app.put('/api/tests/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/tests/:id', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 80);
     const { name, category, subCategory, aliases, price, vial } = req.body || {};
-    const updated = await catalogService.updateTestById(id, {
+    const tenant = await resolveActiveLabTenant(req);
+    const updated = await catalogService.updateTestById(id, tenant.id, {
       name: name ? sanitizeString(name, 140) : undefined,
       category: category ? sanitizeString(category, 80) : undefined,
       subCategory: subCategory ? sanitizeString(subCategory, 80) : undefined,
@@ -1654,12 +1782,403 @@ app.put('/api/tests/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_AD
     });
 
     if (!updated) {
-      return res.status(404).json({ success: false, error: 'Test catalog entry not found' });
+      return res.status(404).json({ success: false, error: 'Test catalog entry not found in your laboratory' });
     }
     res.json({ success: true, test: updated });
   } catch (error) {
     console.error('Error updating test catalog entry:', error);
     res.status(500).json({ success: false, error: 'Failed to update test catalog entry' });
+  }
+});
+
+// -------------------------------------------------------------
+// 11D. LAB WALLET, RAZORPAY CHECKOUT & PREMIUM SUBSCRIPTION PLANS
+// -------------------------------------------------------------
+app.get('/api/saas/wallet', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const tenant = await resolveActiveLabTenant(req);
+    const [transactions, subscriptions] = await Promise.all([
+      prisma.walletTransaction.findMany({
+        where: { tenantId: tenant.id },
+        orderBy: { createdAt: 'desc' },
+        take: 50
+      }),
+      prisma.subscriptionLog.findMany({
+        where: { tenantId: tenant.id },
+        orderBy: { createdAt: 'desc' },
+        take: 25
+      })
+    ]);
+
+    res.json({
+      tenant: formatTenantSummary(tenant),
+      plans: Object.values(SAAS_PLANS),
+      razorpayEnabled: isRazorpayConfigured(),
+      razorpayKeyId: isRazorpayConfigured() ? process.env.RAZORPAY_KEY_ID : null,
+      upiReceiverHint: process.env.SAAS_UPI_ID || 'plms.saas@upi',
+      transactions,
+      subscriptions
+    });
+  } catch (error) {
+    console.error('Wallet fetch error:', error);
+    res.status(500).json({ success: false, error: 'Failed to fetch Lab Wallet & Subscription details' });
+  }
+});
+
+app.post('/api/wallet/razorpay/create-order', requireActiveAuth, requireRole(['LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { amount, planCode } = req.body || {};
+    const tenant = await resolveActiveLabTenant(req);
+
+    let payAmount = sanitizeNumber(amount, 100, 200000, 0);
+    let receiptTag = 'WAL';
+    const notes: Record<string, string> = {
+      tenantId: tenant.id,
+      labCode: tenant.labCode,
+      requestedBy: req.user!.email
+    };
+
+    if (planCode && typeof planCode === 'string' && SAAS_PLANS[planCode] && SAAS_PLANS[planCode].price > 0) {
+      payAmount = SAAS_PLANS[planCode].price;
+      receiptTag = planCode;
+      notes.planCode = planCode;
+    }
+
+    if (payAmount < 100) {
+      return res.status(400).json({ success: false, error: 'Minimum recharge amount is ₹100.' });
+    }
+
+    const order = await saasService.createRazorpayOrder(tenant, payAmount, receiptTag, notes);
+    res.json({ success: true, ...order });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to initiate Razorpay order' });
+  }
+});
+
+app.post('/api/wallet/razorpay/verify', requireActiveAuth, requireRole(['LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, amount, planCode } = req.body || {};
+    const tenant = await resolveActiveLabTenant(req);
+
+    if (!saasService.verifyRazorpaySignature(razorpay_order_id, razorpay_payment_id, razorpay_signature)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Payment signature verification failed. No balance was credited.'
+      });
+    }
+
+    if (planCode && SAAS_PLANS[planCode] && SAAS_PLANS[planCode].price > 0) {
+      const planResult = await saasService.activatePlanDirect(
+        tenant.id,
+        planCode,
+        'RAZORPAY',
+        sanitizeString(razorpay_payment_id, 120),
+        req.user!.email
+      );
+      return res.json({
+        success: true,
+        message: `${SAAS_PLANS[planCode].name} activated via Razorpay!`,
+        ...planResult
+      });
+    }
+
+    const cleanAmount = sanitizeNumber(amount, 100, 200000, 1299);
+    const creditResult = await saasService.creditWalletFromRazorpay(
+      tenant.id,
+      cleanAmount,
+      sanitizeString(razorpay_payment_id, 120),
+      sanitizeString(razorpay_order_id, 120),
+      req.user!.email
+    );
+
+    res.json({
+      success: true,
+      message: creditResult.duplicate
+        ? 'Payment already verified & credited earlier.'
+        : `₹${cleanAmount} added to Lab Wallet via Razorpay!`,
+      ...creditResult
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to verify Razorpay payment' });
+  }
+});
+
+app.post('/api/wallet/manual-recharge', requireActiveAuth, requireRole(['LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { amount, utrNumber } = req.body || {};
+    const tenant = await resolveActiveLabTenant(req);
+    const cleanAmount = sanitizeNumber(amount, 100, 500000, 0);
+    const cleanUtr = sanitizeString(utrNumber, 60);
+
+    const txRecord = await saasService.submitManualUpiRechargeRequest(
+      tenant.id,
+      cleanAmount,
+      cleanUtr,
+      req.user!.email
+    );
+
+    res.status(201).json({
+      success: true,
+      message: `UPI Recharge Request (₹${cleanAmount}) submitted! Wallet will be credited once SaaS Super Admin approves UTR ${cleanUtr}.`,
+      transaction: txRecord
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to submit recharge request' });
+  }
+});
+
+app.post('/api/saas/subscribe', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { planCode } = req.body || {};
+    const tenant = await resolveActiveLabTenant(req);
+    const result = await saasService.purchasePlanFromWallet(
+      tenant.id,
+      sanitizeString(planCode, 30).toUpperCase(),
+      req.user!.email
+    );
+
+    await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'STATUS_CHANGED',
+      details: `Purchased SaaS Plan ${planCode} (₹${result.subscription.price}) from Lab Wallet`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({
+      success: true,
+      message: `${result.subscription.planName} active until ${new Date(result.subscription.expiresAt).toLocaleDateString()}!`,
+      ...result
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Subscription activation failed' });
+  }
+});
+
+// -------------------------------------------------------------
+// 11E. SAAS SUPER ADMIN PLATFORM CONSOLE (Provision Labs, Wallet, Plans)
+// -------------------------------------------------------------
+app.get('/api/super-admin/labs', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const data = await saasService.listAllLabs();
+    res.json({
+      ...data,
+      plans: Object.values(SAAS_PLANS),
+      masterCategories: catalogService.getMasterCategories(),
+      razorpayEnabled: isRazorpayConfigured()
+    });
+  } catch (error) {
+    console.error('Super Admin Labs fetch error:', error);
+    res.status(500).json({ success: false, error: 'Failed to load SaaS laboratories overview' });
+  }
+});
+
+app.post('/api/super-admin/labs', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const {
+      labName,
+      city,
+      phone,
+      licenseNo,
+      address,
+      logoUrl,
+      ownerName,
+      ownerEmail,
+      ownerPassword,
+      enableDoctorCommission,
+      allowTechReportApproval,
+      initialPlan,
+      openingWalletBalance,
+      testCatalogMode,
+      selectedCategories,
+      pdfBase64,
+      pdfFilename
+    } = req.body || {};
+
+    let pdfBuffer: Buffer | undefined;
+    if (testCatalogMode === 'CUSTOM_PDF' && typeof pdfBase64 === 'string' && pdfBase64.length > 0) {
+      const payload = pdfBase64.includes('base64,') ? pdfBase64.split('base64,').pop() || '' : pdfBase64;
+      pdfBuffer = Buffer.from(payload, 'base64');
+      if (pdfBuffer.length > 8 * 1024 * 1024) {
+        return res.status(413).json({ success: false, error: 'PDF file exceeds 8 MB limit.' });
+      }
+    }
+
+    const result = await saasService.provisionLab({
+      labName: sanitizeString(labName, 140),
+      city: sanitizeString(city || '', 80),
+      phone: sanitizeString(phone, 20),
+      licenseNo: sanitizeString(licenseNo || '', 80),
+      address: sanitizeString(address || '', 240),
+      logoUrl: typeof logoUrl === 'string' ? logoUrl.trim() : undefined,
+      ownerName: sanitizeString(ownerName, 100),
+      ownerEmail: sanitizeString(ownerEmail, 100),
+      ownerPassword: String(ownerPassword || ''),
+      enableDoctorCommission: enableDoctorCommission !== false,
+      allowTechReportApproval: Boolean(allowTechReportApproval),
+      initialPlan: (['TRIAL', '3_MONTH', '6_MONTH', '12_MONTH'].includes(initialPlan) ? initialPlan : 'TRIAL') as any,
+      openingWalletBalance: sanitizeNumber(openingWalletBalance, 0, 500000, 0),
+      testCatalogMode: (['ALL', 'CATEGORIES', 'CUSTOM_PDF', 'EMPTY'].includes(testCatalogMode) ? testCatalogMode : 'ALL') as any,
+      selectedCategories: Array.isArray(selectedCategories) ? selectedCategories.map((c: any) => sanitizeString(c, 80)) : undefined,
+      pdfBuffer,
+      pdfFilename: sanitizeString(pdfFilename || 'lab-tests.pdf', 120),
+      createdByEmail: req.user!.email
+    });
+
+    await employeeMetaService.recordAudit({
+      tenantId: result.lab.id,
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'ACCOUNT_CREATED',
+      details: `Super Admin provisioned new SaaS Lab "${result.lab.labName}" (${result.lab.labCode}) with ${result.provisionedTestCount} tests`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Laboratory "${result.lab.labName}" (${result.lab.labCode}) created with ${result.provisionedTestCount} categorized tests!`,
+      ...result
+    });
+  } catch (error: any) {
+    console.error('Provision lab error:', error);
+    res.status(400).json({ success: false, error: error?.message || 'Failed to provision new laboratory' });
+  }
+});
+
+app.put('/api/super-admin/labs/:id', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const id = sanitizeString(req.params.id, 100);
+    const { isActive, enableDoctorCommission, allowTechReportApproval, grantPlanCode, labName, logoUrl } = req.body || {};
+
+    const existing = await prisma.tenant.findFirst({ where: { id, isPlatformTenant: false } });
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Customer laboratory not found' });
+    }
+
+    if (logoUrl !== undefined && !isValidLogoInput(logoUrl)) {
+      return res.status(400).json({ success: false, error: 'Invalid logo image or exceeds 250 KB' });
+    }
+
+    const updateData: any = {};
+    if (typeof isActive === 'boolean') {
+      updateData.isActive = isActive;
+      updateData.subscriptionStatus = isActive ? 'ACTIVE' : 'SUSPENDED';
+    }
+    if (typeof enableDoctorCommission === 'boolean') updateData.enableDoctorCommission = enableDoctorCommission;
+    if (typeof allowTechReportApproval === 'boolean') updateData.allowTechReportApproval = allowTechReportApproval;
+    if (labName && typeof labName === 'string' && labName.trim().length >= 3) {
+      updateData.labName = sanitizeString(labName, 140);
+    }
+    if (logoUrl !== undefined) {
+      updateData.logoUrl = logoUrl ? String(logoUrl).trim() : null;
+    }
+
+    let updated = await prisma.tenant.update({
+      where: { id },
+      data: updateData,
+      include: { branches: true }
+    });
+
+    if (grantPlanCode && SAAS_PLANS[grantPlanCode]) {
+      const granted = await saasService.activatePlanDirect(
+        id,
+        grantPlanCode,
+        'SUPER_ADMIN_GRANT',
+        `SA-GRANT-${Date.now()}`,
+        req.user!.email
+      );
+      return res.json({
+        success: true,
+        message: `Updated ${updated.labName} & activated ${SAAS_PLANS[grantPlanCode].name}!`,
+        lab: granted.tenant
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Laboratory ${updated.labName} updated successfully!`,
+      lab: formatTenantSummary(updated)
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to update laboratory' });
+  }
+});
+
+app.post('/api/super-admin/labs/:id/wallet', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const id = sanitizeString(req.params.id, 100);
+    const { amount, action, note } = req.body || {};
+    const cleanAction = action === 'DEBIT' ? 'DEBIT' : 'CREDIT';
+    const cleanAmount = sanitizeNumber(amount, 1, 500000, 0);
+
+    const existing = await prisma.tenant.findFirst({ where: { id, isPlatformTenant: false } });
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Laboratory not found' });
+    }
+
+    const result = await saasService.superAdminAdjustWallet(
+      id,
+      cleanAmount,
+      cleanAction,
+      sanitizeString(note || '', 180),
+      req.user!.email
+    );
+
+    res.json({
+      success: true,
+      message: `${cleanAction === 'CREDIT' ? 'Credited +₹' : 'Debited -₹'}${cleanAmount} for ${existing.labName}. New balance: ₹${result.walletBalance}`,
+      ...result
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Wallet adjustment failed' });
+  }
+});
+
+app.post('/api/super-admin/labs/:id/upload-pdf', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const id = sanitizeString(req.params.id, 100);
+    const { filename, pdfBase64 } = req.body || {};
+    const existing = await prisma.tenant.findFirst({ where: { id, isPlatformTenant: false } });
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Laboratory not found' });
+    }
+    if (!pdfBase64 || typeof pdfBase64 !== 'string') {
+      return res.status(400).json({ success: false, error: 'PDF file data (pdfBase64) is required.' });
+    }
+    const payload = pdfBase64.includes('base64,') ? pdfBase64.split('base64,').pop() || '' : pdfBase64;
+    const buffer = Buffer.from(payload, 'base64');
+    if (buffer.length > 8 * 1024 * 1024) {
+      return res.status(413).json({ success: false, error: 'PDF exceeds 8 MB limit.' });
+    }
+
+    const importSummary = await catalogService.parseAndImportPdf(buffer, sanitizeString(filename || 'tests.pdf', 120), existing.id);
+    res.status(201).json({
+      success: true,
+      message: `Imported ${importSummary.totalExtracted} categorized tests for ${existing.labName}!`,
+      ...importSummary
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to upload PDF for laboratory' });
+  }
+});
+
+app.post('/api/super-admin/recharges/:txId/resolve', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const txId = sanitizeString(req.params.txId, 100);
+    const action = req.body?.action === 'REJECT' ? 'REJECT' : 'APPROVE';
+    const result = await saasService.resolveManualRechargeRequest(txId, action, req.user!.email);
+    res.json({
+      success: true,
+      message: action === 'APPROVE' ? 'Wallet recharge approved & credited!' : 'Wallet recharge request rejected.',
+      ...result
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to resolve recharge request' });
   }
 });
 
@@ -1832,8 +2351,8 @@ app.post('/api/notifications/send-report', requireActiveAuth, requireRole(['RECE
     const cleanPatient = sanitizeString(patientName, 100);
     const cleanPhone = sanitizeString(phone, 20);
 
-    const tenant = await getOrCreateDefaultTenant();
-    const reportUrl = downloadUrl || `https://citycarepathlab.com/reports/${cleanOrderId}`;
+    const tenant = await resolveActiveLabTenant(req);
+    const reportUrl = downloadUrl || `https://plms-saas.app/reports/${tenant.labCode}/${cleanOrderId}`;
     const messageTemplate = `Dear ${cleanPatient}, your verified medical diagnostic test report (${cleanOrderId}) is now READY. View/Download authentic PDF: ${reportUrl} - ${tenant.labName}.`;
 
     console.log(`📱 [DISPATCHED SMS / WHATSAPP] To: ${cleanPhone} -> Message: ${messageTemplate}`);
@@ -1868,19 +2387,19 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 // -------------------------------------------------------------
 app.listen(PORT, async () => {
   console.log(`\n=================================================`);
-  console.log(`🚀 PLMS Backend API Server Running on http://localhost:${PORT}`);
+  console.log(`🚀 PLMS Multi-Tenant SaaS API Server Running on http://localhost:${PORT}`);
   console.log(`🛡️ Security Hardening Active: Helmet, CSP, Rate-Limiting, HMAC-Auth`);
   console.log(`📡 Connected to Neon PostgreSQL Database`);
-  console.log(`📦 Reagent Inventory & Persistent Order Metadata Active`);
+  console.log(`💳 SaaS Subscriptions (₹1299 / ₹2199 / ₹4199) & Razorpay Wallet Active`);
   console.log(`🤖 Gemini AI Clinical Assistant Active`);
   console.log(`=================================================\n`);
   try {
     await initSecurityRevocationCache();
     await employeeMetaService.ensureMigrated();
     await orderMetaService.ensureLegacyImported();
-    await inventoryService.getInventory();
-    await catalogService.ensureSeeded();
+    await saasService.ensureSaaSBootstrapped();
     const tenant = await getOrCreateDefaultTenant();
+    await inventoryService.ensureInitialized(tenant.id);
     await getOrCreateDefaultDoctors(tenant.id);
     await getOrCreateDefaultStaffUsers(tenant.id);
   } catch (e) {
