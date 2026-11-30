@@ -5,7 +5,7 @@ import { prisma } from './db';
 import { inventoryService } from './inventoryService';
 import { orderMetaService } from './orderMetaService';
 import { employeeMetaService } from './employeeMetaService';
-import { resolveCanonicalTests } from './testCatalog';
+import { catalogService } from './catalogService';
 import {
   securityHeadersMiddleware,
   sanitizePayloadMiddleware,
@@ -49,8 +49,15 @@ app.use(securityHeadersMiddleware);
 // Strict Whitelist CORS
 app.use(cors(corsOptions));
 
-// Strict 100KB JSON limit (Thwarts payload DoS)
-app.use(express.json({ limit: '100kb' }));
+// Strict 100KB JSON limit across API (only Admin PDF import endpoint accepts up to 12MB base64 JSON)
+const defaultJsonParser = express.json({ limit: '100kb' });
+const pdfUploadJsonParser = express.json({ limit: '12mb' });
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/api/tests/upload-pdf') {
+    return pdfUploadJsonParser(req, res, next);
+  }
+  return defaultJsonParser(req, res, next);
+});
 
 // Block prototype pollution keys & non-JSON state-changing payloads (CSRF mitigation)
 app.use(sanitizePayloadMiddleware);
@@ -388,8 +395,8 @@ app.post('/api/orders', requireActiveAuth, requireRole(['RECEPTIONIST', 'LAB_ADM
       return res.status(400).json({ success: false, error: 'Valid 10-13 digit mobile number is required' });
     }
 
-    // Resolve tests strictly against canonical server price catalog (Never trust client prices!)
-    const canonicalTests = resolveCanonicalTests(testsList);
+    // Resolve tests strictly against Neon PostgreSQL certified lab catalog (Never trust client prices!)
+    const canonicalTests = await catalogService.resolveCanonicalTestsFromDb(testsList);
     if (canonicalTests.length === 0) {
       return res.status(400).json({
         success: false,
@@ -1538,6 +1545,125 @@ app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADM
 });
 
 // -------------------------------------------------------------
+// 11C. DIAGNOSTIC TEST CATALOG, SHORT-FORM SEARCH & ADMIN PDF IMPORT
+// -------------------------------------------------------------
+app.get('/api/tests', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const q = typeof req.query.q === 'string' ? sanitizeString(req.query.q, 100) : '';
+    const category = typeof req.query.category === 'string' ? sanitizeString(req.query.category, 80) : '';
+    const subCategory = typeof req.query.subCategory === 'string' ? sanitizeString(req.query.subCategory, 80) : '';
+
+    const allTests = await catalogService.getAllTests();
+    const categories = catalogService.buildCategorySummary(allTests);
+    const filtered = catalogService.filterAndRankTests(allTests, q, category, subCategory);
+
+    res.json({
+      total: allTests.length,
+      filteredCount: filtered.length,
+      categories,
+      tests: filtered
+    });
+  } catch (error) {
+    console.error('Catalog fetch error:', error);
+    res.status(500).json({ success: false, error: 'Failed to load diagnostic test catalog from Cloud DB' });
+  }
+});
+
+app.post('/api/tests/upload-pdf', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { filename, pdfBase64 } = req.body || {};
+    if (!pdfBase64 || typeof pdfBase64 !== 'string') {
+      return res.status(400).json({ success: false, error: 'PDF file data (pdfBase64) is required.' });
+    }
+
+    const cleanFilename = sanitizeString(filename || 'uploaded-tests.pdf', 120) || 'uploaded-tests.pdf';
+    const base64Payload = pdfBase64.includes('base64,')
+      ? pdfBase64.split('base64,').pop() || ''
+      : pdfBase64;
+
+    const buffer = Buffer.from(base64Payload, 'base64');
+    if (buffer.length > 8 * 1024 * 1024) {
+      return res.status(413).json({ success: false, error: 'PDF file exceeds 8 MB maximum upload limit.' });
+    }
+
+    const importSummary = await catalogService.parseAndImportPdf(buffer, cleanFilename);
+
+    await employeeMetaService.recordAudit({
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'STATUS_CHANGED',
+      details: `Uploaded Test Catalog PDF "${cleanFilename}": ${importSummary.totalExtracted} tests auto-organized (${importSummary.inserted} added, ${importSummary.updated} updated)`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Successfully extracted & auto-categorized ${importSummary.totalExtracted} tests across ${importSummary.categoriesCount} categories and ${importSummary.subCategoriesCount} subcategories!`,
+      ...importSummary
+    });
+  } catch (error: any) {
+    console.error('PDF catalog import error:', error);
+    res.status(400).json({
+      success: false,
+      error: error?.message || 'Failed to parse uploaded test PDF.'
+    });
+  }
+});
+
+app.post('/api/tests', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { code, name, category, subCategory, aliases, price, vial, tat } = req.body || {};
+    const cleanCode = sanitizeString(code, 30).toUpperCase();
+    const cleanName = sanitizeString(name, 140);
+    if (!cleanCode || !cleanName) {
+      return res.status(400).json({ success: false, error: 'Both test code and test name are required.' });
+    }
+
+    const cleanPrice = price !== undefined && price !== '' ? sanitizeNumber(price, 10, 100000, 250) : undefined;
+    const saved = await catalogService.upsertCustomTest({
+      code: cleanCode,
+      name: cleanName,
+      category: category ? sanitizeString(category, 80) : undefined,
+      subCategory: subCategory ? sanitizeString(subCategory, 80) : undefined,
+      aliases: aliases ? sanitizeString(aliases, 250) : undefined,
+      price: cleanPrice,
+      vial: vial ? sanitizeString(vial, 80) : undefined,
+      tat: tat ? sanitizeString(tat, 40) : undefined
+    });
+
+    res.status(201).json({ success: true, test: saved });
+  } catch (error) {
+    console.error('Error creating test catalog entry:', error);
+    res.status(500).json({ success: false, error: 'Failed to save test into catalog' });
+  }
+});
+
+app.put('/api/tests/:id', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const id = sanitizeString(req.params.id, 80);
+    const { name, category, subCategory, aliases, price, vial } = req.body || {};
+    const updated = await catalogService.updateTestById(id, {
+      name: name ? sanitizeString(name, 140) : undefined,
+      category: category ? sanitizeString(category, 80) : undefined,
+      subCategory: subCategory ? sanitizeString(subCategory, 80) : undefined,
+      aliases: aliases !== undefined ? sanitizeString(aliases, 250) : undefined,
+      price: price !== undefined ? sanitizeNumber(price, 10, 100000, 250) : undefined,
+      vial: vial ? sanitizeString(vial, 80) : undefined
+    });
+
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Test catalog entry not found' });
+    }
+    res.json({ success: true, test: updated });
+  } catch (error) {
+    console.error('Error updating test catalog entry:', error);
+    res.status(500).json({ success: false, error: 'Failed to update test catalog entry' });
+  }
+});
+
+// -------------------------------------------------------------
 // 12. AI CLINICAL ASSISTANT (Gemini Rule & NLP Engine)
 // -------------------------------------------------------------
 app.post('/api/ai/clinical-summary', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -1753,6 +1879,7 @@ app.listen(PORT, async () => {
     await employeeMetaService.ensureMigrated();
     await orderMetaService.ensureLegacyImported();
     await inventoryService.getInventory();
+    await catalogService.ensureSeeded();
     const tenant = await getOrCreateDefaultTenant();
     await getOrCreateDefaultDoctors(tenant.id);
     await getOrCreateDefaultStaffUsers(tenant.id);

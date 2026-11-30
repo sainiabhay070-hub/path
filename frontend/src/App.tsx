@@ -41,7 +41,8 @@ import WhatsAppModal from './components/WhatsAppModal';
 import AiAssistantView from './components/AiAssistantView';
 import EmployeeManagementView from './components/EmployeeManagementView';
 import EmployeeAuthScreen from './components/EmployeeAuthScreen';
-import { Sparkles, ShieldCheck, UserPlus, BadgeCheck } from 'lucide-react';
+import TestCatalogManager from './components/TestCatalogManager';
+import { Sparkles, ShieldCheck, UserPlus, BadgeCheck, FolderTree } from 'lucide-react';
 import { API_BASE_URL } from './apiConfig';
 import {
   initAuthInterceptors,
@@ -340,6 +341,7 @@ export default function App() {
               { id: 'technician', label: 'Enter Test Values', icon: FlaskConical },
               { id: 'pathologist', label: 'Doctor Sign & PDF', icon: FileCheck },
               { id: 'ai-assistant', label: 'AI Report Helper', icon: Sparkles },
+              { id: 'catalog', label: 'Tests & PDF Upload', icon: FolderTree },
               { id: 'inventory', label: 'Lab Stock / Vials', icon: Package },
               { id: 'doctors', label: 'Doctor Commission', icon: Stethoscope },
               { id: 'billing', label: 'Bills & Receipts', icon: CreditCard },
@@ -404,6 +406,7 @@ export default function App() {
                 activeTab === 'technician' ? 'Enter Test Values' :
                 activeTab === 'pathologist' ? 'Doctor Sign & PDF' :
                 activeTab === 'ai-assistant' ? 'AI Report Helper' :
+                activeTab === 'catalog' ? 'Lab Tests & PDF Upload' :
                 activeTab === 'inventory' ? 'Lab Stock / Vials' :
                 activeTab === 'doctors' ? 'Doctor Commissions' :
                 activeTab === 'billing' ? 'Bills & Receipts' : 
@@ -506,7 +509,7 @@ export default function App() {
         </header>
 
         {/* Dynamic Body */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-5 sm:space-y-6">
+        <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-6 space-y-5 sm:space-y-6">
           
           {/* Mobile Search Bar */}
           {!selectedOrderForEntry && (
@@ -1074,6 +1077,11 @@ export default function App() {
               {/* TAB 5.5: AI CLINICAL ASSISTANT */}
               {activeTab === 'ai-assistant' && (
                 <AiAssistantView orders={orders} />
+              )}
+
+              {/* TAB 5.8: MASTER TEST CATALOG & ADMIN PDF IMPORTER */}
+              {activeTab === 'catalog' && (currentUser.role === 'LAB_ADMIN' || currentUser.role === 'SUPER_ADMIN') && (
+                <TestCatalogManager />
               )}
 
               {/* TAB 6: INVENTORY & REAGENTS */}

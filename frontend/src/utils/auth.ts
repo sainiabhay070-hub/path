@@ -129,6 +129,7 @@ export function getRoleTheme(role: string): {
           'samples',
           'technician',
           'pathologist',
+          'catalog',
           'inventory',
           'doctors',
           'billing',

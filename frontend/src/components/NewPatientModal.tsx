@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../apiConfig';
+import {
+  rankCatalogTests,
+  getCategoryIcon,
+  type LabCatalogTest,
+  type CategorySummaryItem
+} from '../utils/testSearch';
 import { 
   X, 
   User, 
@@ -20,85 +26,9 @@ import {
   Check
 } from 'lucide-react';
 
-export interface TestOption {
-  id: string;
-  name: string;
-  code: string;
-  category: string;
-  price: number;
-  vial: string;
-  tat: string;
-}
+export type TestOption = LabCatalogTest;
 
-export const DIAGNOSTIC_TESTS_CATALOG: TestOption[] = [
-  // 1. HEMATOLOGY & COAGULATION
-  { id: 'hem-1', name: 'Complete Blood Count (CBC + ESR)', code: 'CBC-ESR', category: 'Hematology', price: 400, vial: 'Purple (EDTA)', tat: '3 Hours' },
-  { id: 'hem-2', name: 'Hemoglobin (Hb) Only', code: 'HB', category: 'Hematology', price: 100, vial: 'Purple (EDTA)', tat: '2 Hours' },
-  { id: 'hem-3', name: 'Platelet Count (Automated + Smear)', code: 'PLT', category: 'Hematology', price: 150, vial: 'Purple (EDTA)', tat: '2 Hours' },
-  { id: 'hem-4', name: 'Erythrocyte Sedimentation Rate (ESR)', code: 'ESR', category: 'Hematology', price: 120, vial: 'Black (Citrate)', tat: '2 Hours' },
-  { id: 'hem-5', name: 'Prothrombin Time with INR (PT/INR)', code: 'PT-INR', category: 'Hematology', price: 350, vial: 'Light Blue (Citrate)', tat: '4 Hours' },
-  { id: 'hem-6', name: 'Blood Grouping & Rh Factor (ABO-Rh)', code: 'BG-RH', category: 'Hematology', price: 150, vial: 'Purple (EDTA)', tat: '1 Hour' },
-  { id: 'hem-7', name: 'Peripheral Blood Smear Examination (PBS)', code: 'PBS', category: 'Hematology', price: 250, vial: 'Purple (EDTA)', tat: '4 Hours' },
-
-  // 2. BIOCHEMISTRY & ORGAN PROFILES
-  { id: 'bio-1', name: 'Liver Function Test (LFT - 11 Parameters)', code: 'LFT', category: 'Biochemistry', price: 650, vial: 'Yellow (SST)', tat: '4 Hours' },
-  { id: 'bio-2', name: 'Kidney Function Test (KFT / RFT with Urea & Creatinine)', code: 'KFT', category: 'Biochemistry', price: 600, vial: 'Yellow (SST)', tat: '4 Hours' },
-  { id: 'bio-3', name: 'Lipid Profile (Cholesterol, HDL, LDL, VLDL, Triglycerides)', code: 'LIPID', category: 'Biochemistry', price: 600, vial: 'Yellow (SST)', tat: '4 Hours' },
-  { id: 'bio-4', name: 'Serum Electrolytes (Sodium, Potassium, Chloride)', code: 'ELEC', category: 'Biochemistry', price: 450, vial: 'Yellow (SST)', tat: '3 Hours' },
-  { id: 'bio-5', name: 'Serum Uric Acid', code: 'URIC', category: 'Biochemistry', price: 200, vial: 'Yellow (SST)', tat: '3 Hours' },
-  { id: 'bio-6', name: 'Serum Calcium & Phosphorus', code: 'CA-PHOS', category: 'Biochemistry', price: 350, vial: 'Yellow (SST)', tat: '3 Hours' },
-  { id: 'bio-7', name: 'Serum Amylase & Lipase (Pancreas)', code: 'AMY-LIP', category: 'Biochemistry', price: 750, vial: 'Yellow (SST)', tat: '4 Hours' },
-
-  // 3. DIABETIC CARE & GLUCOSE
-  { id: 'dia-1', name: 'Blood Glucose Fasting (FBS)', code: 'FBS', category: 'Diabetic Care', price: 80, vial: 'Grey (Fluoride)', tat: '2 Hours' },
-  { id: 'dia-2', name: 'Blood Glucose Post-Prandial (PPBS)', code: 'PPBS', category: 'Diabetic Care', price: 80, vial: 'Grey (Fluoride)', tat: '2 Hours' },
-  { id: 'dia-3', name: 'Blood Glucose Random (RBS)', code: 'RBS', category: 'Diabetic Care', price: 70, vial: 'Grey (Fluoride)', tat: '1 Hour' },
-  { id: 'dia-4', name: 'HbA1c (Glycated Hemoglobin - 3 Months Avg)', code: 'HBA1C', category: 'Diabetic Care', price: 450, vial: 'Purple (EDTA)', tat: '3 Hours' },
-  { id: 'dia-5', name: 'Oral Glucose Tolerance Test (OGTT)', code: 'OGTT', category: 'Diabetic Care', price: 250, vial: 'Grey (Fluoride)', tat: '4 Hours' },
-
-  // 4. THYROID & HORMONES
-  { id: 'thy-1', name: 'Thyroid Profile Total (T3, T4, TSH)', code: 'THY-TOTAL', category: 'Thyroid & Hormones', price: 450, vial: 'Yellow (SST)', tat: '4 Hours' },
-  { id: 'thy-2', name: 'Thyroid Profile Free (FT3, FT4, TSH)', code: 'THY-FREE', category: 'Thyroid & Hormones', price: 750, vial: 'Yellow (SST)', tat: '4 Hours' },
-  { id: 'thy-3', name: 'TSH (Ultra-sensitive 3rd Generation)', code: 'TSH', category: 'Thyroid & Hormones', price: 250, vial: 'Yellow (SST)', tat: '3 Hours' },
-  { id: 'thy-4', name: 'Vitamin D (25-Hydroxy Total)', code: 'VIT-D', category: 'Thyroid & Hormones', price: 900, vial: 'Yellow (SST)', tat: 'Same Day' },
-  { id: 'thy-5', name: 'Vitamin B12 (Cyanocobalamin)', code: 'VIT-B12', category: 'Thyroid & Hormones', price: 750, vial: 'Yellow (SST)', tat: 'Same Day' },
-  { id: 'thy-6', name: 'Beta HCG (Quantitative Pregnancy)', code: 'BHCG', category: 'Thyroid & Hormones', price: 550, vial: 'Yellow (SST)', tat: '4 Hours' },
-
-  // 5. SEROLOGY, FEVER & INFECTIONS
-  { id: 'ser-1', name: 'Dengue NS1 Antigen + IgG/IgM Antibody Combo', code: 'DENGUE-COMBO', category: 'Serology & Infections', price: 850, vial: 'Yellow (SST)', tat: '2 Hours' },
-  { id: 'ser-2', name: 'Widal Slide / Tube Agglutination (Typhoid)', code: 'WIDAL', category: 'Serology & Infections', price: 200, vial: 'Yellow (SST)', tat: '2 Hours' },
-  { id: 'ser-3', name: 'Malaria Antigen Rapid Card Test (Pv / Pf)', code: 'MALARIA-AG', category: 'Serology & Infections', price: 250, vial: 'Purple (EDTA)', tat: '1 Hour' },
-  { id: 'ser-4', name: 'Typhidot Rapid Test (IgM & IgG for Salmonella)', code: 'TYPHIDOT', category: 'Serology & Infections', price: 350, vial: 'Yellow (SST)', tat: '2 Hours' },
-  { id: 'ser-5', name: 'C-Reactive Protein (CRP - Quantitative Turbidimetry)', code: 'CRP', category: 'Serology & Infections', price: 350, vial: 'Yellow (SST)', tat: '3 Hours' },
-  { id: 'ser-6', name: 'Rheumatoid Factor (RA Factor)', code: 'RA-FACTOR', category: 'Serology & Infections', price: 300, vial: 'Yellow (SST)', tat: '3 Hours' },
-  { id: 'ser-7', name: 'HIV 1 & 2 Rapid Screening (4th Gen ELISA/Card)', code: 'HIV', category: 'Serology & Infections', price: 350, vial: 'Red (Serum)', tat: '2 Hours' },
-  { id: 'ser-8', name: 'HBsAg (Hepatitis B Surface Antigen)', code: 'HBSAG', category: 'Serology & Infections', price: 300, vial: 'Red (Serum)', tat: '2 Hours' },
-  { id: 'ser-9', name: 'HCV (Hepatitis C Virus Antibody)', code: 'HCV', category: 'Serology & Infections', price: 400, vial: 'Red (Serum)', tat: '2 Hours' },
-
-  // 6. CLINICAL PATHOLOGY & URINE/STOOL
-  { id: 'uri-1', name: 'Complete Urine Routine & Microscopic Exam (CUE)', code: 'URINE-RE', category: 'Clinical Pathology', price: 150, vial: 'Sterile Cup', tat: '2 Hours' },
-  { id: 'uri-2', name: 'Urine Pregnancy Test (UPT Rapid)', code: 'UPT', category: 'Clinical Pathology', price: 100, vial: 'Sterile Cup', tat: '30 Mins' },
-  { id: 'uri-3', name: 'Urine Microalbumin / Creatinine Ratio (ACR)', code: 'URINE-ACR', category: 'Clinical Pathology', price: 450, vial: 'Sterile Cup', tat: '3 Hours' },
-  { id: 'uri-4', name: 'Stool Routine & Occult Blood Test', code: 'STOOL-RE', category: 'Clinical Pathology', price: 200, vial: 'Sterile Stool Cup', tat: '3 Hours' },
-
-  // 7. EXECUTIVE HEALTH PACKAGES
-  { id: 'pkg-1', name: 'Basic Wellness Checkup (CBC + FBS + LFT + KFT + Urine)', code: 'PKG-BASIC', category: 'Health Packages', price: 1299, vial: 'Multiple Vials', tat: 'Same Day' },
-  { id: 'pkg-2', name: 'Executive Heart & Diabetic Care (CBC + HbA1c + Lipid + KFT + Sugar)', code: 'PKG-CARDIAC', category: 'Health Packages', price: 1599, vial: 'Multiple Vials', tat: 'Same Day' },
-  { id: 'pkg-3', name: 'Senior Citizen Platinum Care (CBC + LFT + KFT + Lipid + Thyroid + Vit D + B12)', code: 'PKG-PLATINUM', category: 'Health Packages', price: 2499, vial: 'Multiple Vials', tat: 'Same Day' }
-];
-
-export const CATEGORIES = [
-  { id: 'All', label: 'All Tests', icon: '📋' },
-  { id: 'Hematology', label: 'Hematology (Blood)', icon: '🩸' },
-  { id: 'Biochemistry', label: 'Biochemistry & Organs', icon: '🧪' },
-  { id: 'Diabetic Care', label: 'Diabetic & Sugar', icon: '🍬' },
-  { id: 'Thyroid & Hormones', label: 'Thyroid & Hormones', icon: '🦋' },
-  { id: 'Serology & Infections', label: 'Serology & Fever', icon: '🦠' },
-  { id: 'Clinical Pathology', label: 'Urine & Stool', icon: '🔬' },
-  { id: 'Health Packages', label: 'Health Packages', icon: '📦' },
-];
-
-const POPULAR_TEST_IDS = ['hem-1', 'bio-1', 'bio-2', 'thy-1', 'dia-1', 'dia-4', 'uri-1', 'ser-1'];
+const POPULAR_TEST_CODES = ['CBC', 'HB', 'LFT', 'KFT', 'TF', 'BSF', 'HBA1C', 'URM', 'DENGU', 'WIDAL'];
 
 interface NewPatientModalProps {
   isOpen: boolean;
@@ -115,14 +45,19 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
   const [doctor, setDoctor] = useState('Self / Walk-in');
   const [doctorList, setDoctorList] = useState<any[]>([]);
   const [doctorsError, setDoctorsError] = useState('');
+  const [catalogTests, setCatalogTests] = useState<TestOption[]>([]);
+  const [catalogCategories, setCatalogCategories] = useState<CategorySummaryItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
   const [selectedTests, setSelectedTests] = useState<TestOption[]>([]);
   const [discount, setDiscount] = useState<number>(0);
   const [showBarcodePreview, setShowBarcodePreview] = useState(false);
   const [newOrderData, setNewOrderData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Category and search filters
+  // Category, Subcategory & Short-Form Search Filters
   const [activeCategory, setActiveCategory] = useState('All');
+  const [activeSubCategory, setActiveSubCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
 
   const resetForm = () => {
@@ -136,7 +71,10 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
     setShowBarcodePreview(false);
     setNewOrderData(null);
     setSearchQuery('');
+    setActiveCategory('All');
+    setActiveSubCategory('All');
     setDoctorsError('');
+    setCatalogError('');
   };
 
   const handleCloseModal = () => {
@@ -144,43 +82,74 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
     onClose();
   };
 
+  const loadCatalogAndDoctors = () => {
+    setDoctorsError('');
+    setCatalogError('');
+    setCatalogLoading(true);
+
+    axios.get(`${API_BASE_URL}/api/doctors`)
+      .then(res => {
+        if (Array.isArray(res.data)) {
+          setDoctorList(res.data);
+        }
+      })
+      .catch(e => {
+        console.error('Doctor fetch error:', e);
+        setDoctorsError('Could not load referring doctors list from Cloud Database.');
+      });
+
+    axios.get(`${API_BASE_URL}/api/tests`)
+      .then(res => {
+        if (res.data && Array.isArray(res.data.tests)) {
+          setCatalogTests(res.data.tests);
+          setCatalogCategories(res.data.categories || []);
+        }
+      })
+      .catch(e => {
+        console.error('Catalog fetch error:', e);
+        setCatalogError('Could not load lab test catalog from Cloud Database.');
+      })
+      .finally(() => setCatalogLoading(false));
+  };
+
   useEffect(() => {
     if (isOpen) {
-      setDoctorsError('');
-      axios.get(`${API_BASE_URL}/api/doctors`)
-        .then(res => {
-          if (Array.isArray(res.data)) {
-            setDoctorList(res.data);
-          }
-        })
-        .catch(e => {
-          console.error('Doctor fetch error:', e);
-          setDoctorsError('Could not load referring doctors list from Cloud Database.');
-        });
+      loadCatalogAndDoctors();
     } else {
       resetForm();
     }
   }, [isOpen]);
 
-  // Filtered Tests based on Active Category and Search Term
-  const filteredTests = useMemo(() => {
-    return DIAGNOSTIC_TESTS_CATALOG.filter((test) => {
-      const matchesCategory = activeCategory === 'All' || test.category === activeCategory;
-      const matchesSearch = searchQuery.trim() === '' || 
-        test.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-        test.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        test.category.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesCategory && matchesSearch;
-    });
-  }, [activeCategory, searchQuery]);
+  const activeSubCategories = useMemo(() => {
+    if (activeCategory === 'All') return [];
+    const found = catalogCategories.find(c => c.name === activeCategory);
+    return found ? found.subCategories : [];
+  }, [activeCategory, catalogCategories]);
 
-  // Group filtered tests by Category for structured rendering
-  const testsByCategory = useMemo(() => {
-    const groups: { [key: string]: TestOption[] } = {};
-    filteredTests.forEach((test) => {
-      if (!groups[test.category]) groups[test.category] = [];
-      groups[test.category].push(test);
-    });
+  // Smart Short-Form Ranked Search + Category/Subcategory Filter
+  const filteredTests = useMemo(() => {
+    return rankCatalogTests(catalogTests, searchQuery, activeCategory, activeSubCategory);
+  }, [catalogTests, searchQuery, activeCategory, activeSubCategory]);
+
+  // Group filtered tests by Category > Subcategory when browsing (flat ranked list when typing search query)
+  const groupedSections = useMemo(() => {
+    const groups: { key: string; category: string; subCategory: string; tests: TestOption[] }[] = [];
+    const map = new Map<string, { key: string; category: string; subCategory: string; tests: TestOption[] }>();
+
+    for (const test of filteredTests) {
+      const groupKey = `${test.category} > ${test.subCategory}`;
+      if (!map.has(groupKey)) {
+        const entry = {
+          key: groupKey,
+          category: test.category,
+          subCategory: test.subCategory,
+          tests: [] as TestOption[]
+        };
+        map.set(groupKey, entry);
+        groups.push(entry);
+      }
+      map.get(groupKey)!.tests.push(test);
+    }
     return groups;
   }, [filteredTests]);
 
@@ -352,26 +321,28 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center space-x-1.5">
                     <FlaskConical className="h-3.5 w-3.5 text-purple-600" />
-                    <span>2. Select Prescribed Tests *</span>
+                    <span>
+                      2. Select Prescribed Tests * ({catalogLoading && catalogTests.length === 0 ? 'Loading catalog...' : `${catalogTests.length} available`})
+                    </span>
                   </h4>
-                  <p className="text-[11px] text-slate-400">Tap quick-pick tests below or search by name</p>
+                  <p className="text-[11px] text-slate-400">Type short form (like hb, cbc, lft, kft, tsh) or browse Category &amp; Subcategory</p>
                 </div>
 
-                {/* Instant Search Bar */}
-                <div className="relative w-full sm:w-72">
+                {/* Instant Short-Form Search Bar */}
+                <div className="relative w-full sm:w-80">
                   <Search className="h-3.5 w-3.5 absolute left-3 top-2.5 text-slate-400" />
                   <input 
                     type="text" 
-                    placeholder="Search test name or code (e.g. CBC, LFT, Dengue)..." 
+                    placeholder="Type short code: hb, cbc, tsh, sugar, kft..." 
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+                    className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white font-medium"
                   />
                   {searchQuery && (
                     <button 
                       type="button" 
                       onClick={() => setSearchQuery('')}
-                      className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 text-xs"
+                      className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
                     >
                       ✕
                     </button>
@@ -379,95 +350,231 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
                 </div>
               </div>
 
-              {/* 1-CLICK MOST COMMON DAILY TESTS */}
-              <div className="bg-amber-50/60 border border-amber-200/80 rounded-xl p-2.5 space-y-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
-                  ⭐ Most Common Daily Tests (1-Click Select)
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {DIAGNOSTIC_TESTS_CATALOG.filter(t => POPULAR_TEST_IDS.includes(t.id)).map(test => {
-                    const isChecked = selectedTests.some(s => s.id === test.id);
-                    return (
-                      <button
-                        key={test.id}
-                        type="button"
-                        onClick={() => toggleTest(test)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer flex items-center space-x-1.5 ${
-                          isChecked
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
-                            : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:text-blue-700'
-                        }`}
-                      >
-                        <span>{isChecked ? '✓' : '+'} {test.code}</span>
-                        <span className={isChecked ? 'text-blue-100' : 'text-emerald-700'}>₹{test.price}</span>
-                      </button>
-                    );
-                  })}
+              {catalogError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-lg text-xs flex items-center justify-between">
+                  <span>{catalogError}</span>
+                  <button type="button" onClick={loadCatalogAndDoctors} className="font-bold underline cursor-pointer">
+                    Retry
+                  </button>
                 </div>
-              </div>
+              )}
+
+              {/* 1-CLICK MOST COMMON DAILY TESTS */}
+              {catalogTests.length > 0 && (
+                <div className="bg-amber-50/60 border border-amber-200/80 rounded-xl p-2.5 space-y-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                    ⭐ Most Common Daily Tests (1-Click Select)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {catalogTests
+                      .filter(t => POPULAR_TEST_CODES.includes(t.code.toUpperCase()))
+                      .sort((a, b) => POPULAR_TEST_CODES.indexOf(a.code.toUpperCase()) - POPULAR_TEST_CODES.indexOf(b.code.toUpperCase()))
+                      .map(test => {
+                      const isChecked = selectedTests.some(s => s.id === test.id);
+                      return (
+                        <button
+                          key={test.id}
+                          type="button"
+                          onClick={() => toggleTest(test)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer flex items-center space-x-1.5 ${
+                            isChecked
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                              : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:text-blue-700'
+                          }`}
+                          title={test.name}
+                        >
+                          <span>{isChecked ? '✓' : '+'} {test.code}</span>
+                          <span className={isChecked ? 'text-blue-100' : 'text-emerald-700'}>₹{test.price}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* CATEGORY TABS PILLS */}
               <div className="flex space-x-1.5 overflow-x-auto pb-1 text-xs scrollbar-thin">
-                {CATEGORIES.map((cat) => {
-                  const isActive = activeCategory === cat.id;
-                  const count = cat.id === 'All' 
-                    ? DIAGNOSTIC_TESTS_CATALOG.length 
-                    : DIAGNOSTIC_TESTS_CATALOG.filter(t => t.category === cat.id).length;
-
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCategory('All');
+                    setActiveSubCategory('All');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-semibold shrink-0 transition flex items-center space-x-1.5 cursor-pointer ${
+                    activeCategory === 'All'
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  <span>📋</span>
+                  <span>All Tests</span>
+                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
+                    activeCategory === 'All' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
+                  }`}>
+                    {catalogTests.length}
+                  </span>
+                </button>
+                {catalogCategories.map((cat) => {
+                  const isActive = activeCategory === cat.name;
                   return (
                     <button
-                      key={cat.id}
+                      key={cat.name}
                       type="button"
-                      onClick={() => setActiveCategory(cat.id)}
+                      onClick={() => {
+                        setActiveCategory(cat.name);
+                        setActiveSubCategory('All');
+                      }}
                       className={`px-3 py-1.5 rounded-lg font-semibold shrink-0 transition flex items-center space-x-1.5 cursor-pointer ${
                         isActive 
                           ? 'bg-blue-600 text-white shadow-sm' 
                           : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
                       }`}
                     >
-                      <span>{cat.icon}</span>
-                      <span>{cat.label}</span>
+                      <span>{getCategoryIcon(cat.name)}</span>
+                      <span>{cat.name}</span>
                       <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
                         isActive ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
                       }`}>
-                        {count}
+                        {cat.count}
                       </span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* TESTS LIST GROUPED BY CATEGORY */}
-              <div className="space-y-5 max-h-[360px] overflow-y-auto pr-1">
-                {Object.keys(testsByCategory).length === 0 ? (
+              {/* SUBCATEGORY FILTER CHIPS (When a Category is selected) */}
+              {activeSubCategories.length > 0 && (
+                <div className="bg-purple-50/50 border border-purple-200/80 rounded-xl p-2 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 px-1">Subcategory:</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubCategory('All')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                      activeSubCategory === 'All'
+                        ? 'bg-purple-600 text-white'
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-purple-100'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {activeSubCategories.map((sub) => (
+                    <button
+                      key={sub.name}
+                      type="button"
+                      onClick={() => setActiveSubCategory(sub.name)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                        activeSubCategory === sub.name
+                          ? 'bg-purple-600 text-white'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-purple-100'
+                      }`}
+                    >
+                      {sub.name} ({sub.count})
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* TESTS LIST: RANKED WHEN SEARCHING OR GROUPED BY CATEGORY > SUBCATEGORY */}
+              <div className="space-y-5 max-h-[340px] overflow-y-auto pr-1">
+                {catalogLoading && catalogTests.length === 0 ? (
+                  <div className="text-center py-8 text-slate-400 text-xs flex flex-col items-center space-y-2">
+                    <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+                    <span>Loading tests catalog from Cloud Database...</span>
+                  </div>
+                ) : filteredTests.length === 0 ? (
                   <div className="text-center py-8 text-slate-400">
-                    <p className="text-xs font-semibold">No tests match your search query: "{searchQuery}"</p>
+                    <p className="text-xs font-semibold">No tests match "{searchQuery}"</p>
                     <button 
                       type="button" 
-                      onClick={() => { setSearchQuery(''); setActiveCategory('All'); }}
+                      onClick={() => { setSearchQuery(''); setActiveCategory('All'); setActiveSubCategory('All'); }}
                       className="text-xs text-blue-600 hover:underline mt-1 cursor-pointer"
                     >
                       Reset filters
                     </button>
                   </div>
+                ) : searchQuery.trim() !== '' ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between bg-blue-50/70 px-3 py-1.5 rounded-lg border border-blue-200">
+                      <span className="font-bold text-xs text-blue-800">
+                        Best Matches for "{searchQuery.trim()}" ({filteredTests.length})
+                      </span>
+                      <span className="text-[10px] text-blue-600">Sorted by exact code &amp; short-form match</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {filteredTests.slice(0, 80).map((test) => {
+                        const isChecked = selectedTests.some(t => t.id === test.id);
+                        return (
+                          <div 
+                            key={test.id}
+                            onClick={() => toggleTest(test)}
+                            className={`p-3 rounded-xl border cursor-pointer flex items-center justify-between transition-all ${
+                              isChecked 
+                                ? 'border-blue-600 bg-blue-50/70 shadow-sm ring-1 ring-blue-500/20' 
+                                : 'border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50/50'
+                            }`}
+                          >
+                            <div className="flex items-start space-x-2.5 min-w-0">
+                              <div className="mt-0.5">
+                                {isChecked ? (
+                                  <CheckSquare className="h-4 w-4 text-blue-600 shrink-0" />
+                                ) : (
+                                  <Square className="h-4 w-4 text-slate-300 shrink-0" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center space-x-1.5 flex-wrap">
+                                  <span className="font-mono text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.2 rounded font-bold shrink-0">
+                                    {test.code}
+                                  </span>
+                                  <p className="font-bold text-slate-900 text-xs leading-snug break-words">
+                                    {test.name}
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                  <span className="text-[10px] text-slate-500 font-medium">
+                                    {test.category} &rsaquo; {test.subCategory}
+                                  </span>
+                                  <span className="text-[10px] text-purple-600 font-medium">
+                                    • {test.vial}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0 ml-2">
+                              <span className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
+                                isChecked 
+                                  ? 'bg-blue-600 text-white' 
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              }`}>
+                                ₹{test.price}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 ) : (
-                  Object.entries(testsByCategory).map(([categoryName, tests]) => (
-                    <div key={categoryName} className="space-y-2">
+                  groupedSections.map((group) => (
+                    <div key={group.key} className="space-y-2">
                       
-                      {/* Category Header Label */}
-                      <div className="flex items-center space-x-2 bg-slate-100/80 px-3 py-1.5 rounded-lg border border-slate-200">
-                        <Layers className="h-3.5 w-3.5 text-blue-600" />
-                        <span className="font-bold text-xs uppercase tracking-wider text-slate-800">
-                          {categoryName}
-                        </span>
-                        <span className="text-[10px] text-slate-500 font-mono">
-                          ({tests.length} tests)
+                      {/* Category > Subcategory Header Label */}
+                      <div className="flex items-center justify-between bg-slate-100/80 px-3 py-1.5 rounded-lg border border-slate-200">
+                        <div className="flex items-center space-x-2 min-w-0">
+                          <Layers className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                          <span className="font-bold text-xs text-slate-800 truncate">
+                            {group.category} <span className="text-purple-700">&rsaquo; {group.subCategory}</span>
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-slate-500 font-mono shrink-0 ml-2">
+                          ({group.tests.length} tests)
                         </span>
                       </div>
 
-                      {/* Test Grid for this Category */}
+                      {/* Test Grid for this Subcategory */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {tests.map((test) => {
+                        {group.tests.map((test) => {
                           const isChecked = selectedTests.some(t => t.id === test.id);
                           return (
                             <div 
@@ -479,7 +586,7 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
                                   : 'border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50/50'
                               }`}
                             >
-                              <div className="flex items-start space-x-2.5">
+                              <div className="flex items-start space-x-2.5 min-w-0">
                                 <div className="mt-0.5">
                                   {isChecked ? (
                                     <CheckSquare className="h-4 w-4 text-blue-600 shrink-0" />
@@ -487,25 +594,22 @@ export default function NewPatientModal({ isOpen, onClose, onPatientRegistered, 
                                     <Square className="h-4 w-4 text-slate-300 shrink-0" />
                                   )}
                                 </div>
-                                <div>
-                                  <p className="font-bold text-slate-900 text-xs leading-snug">
+                                <div className="min-w-0">
+                                  <p className="font-bold text-slate-900 text-xs leading-snug break-words">
                                     {test.name}
                                   </p>
-                                  <div className="flex items-center space-x-2 mt-1">
-                                    <span className="font-mono text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded font-semibold">
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    <span className="font-mono text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded font-bold">
                                       {test.code}
                                     </span>
                                     <span className="text-[10px] text-purple-600 font-medium">
                                       {test.vial}
                                     </span>
-                                    <span className="text-[10px] text-slate-400">
-                                      • {test.tat}
-                                    </span>
                                   </div>
                                 </div>
                               </div>
 
-                              <div className="text-right shrink-0 ml-3">
+                              <div className="text-right shrink-0 ml-2">
                                 <span className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
                                   isChecked 
                                     ? 'bg-blue-600 text-white' 

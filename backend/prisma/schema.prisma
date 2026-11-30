@@ -332,3 +332,19 @@ model RevokedTokenRecord {
   jti       String @id
   expiresAt Int
 }
+
+model LabTestCatalogRecord {
+  id          String   @id
+  code        String   @unique
+  name        String
+  category    String
+  subCategory String
+  aliases     String   @default("")
+  price       Float    @default(250.0)
+  vial        String   @default("Yellow (SST)")
+  tat         String   @default("Same Day")
+  source      String   @default("SEEDED")
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
