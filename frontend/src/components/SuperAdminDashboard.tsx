@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import {
   Building2,
@@ -16,7 +16,11 @@ import {
   FileCheck,
   X,
   RefreshCw,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Search,
+  Clock,
+  IndianRupee,
+  ArrowRight
 } from 'lucide-react';
 import { API_BASE_URL } from '../apiConfig';
 import { getCategoryIcon } from '../utils/testSearch';
@@ -30,7 +34,12 @@ interface SaasPlan {
   savingsNote: string;
 }
 
-export default function SuperAdminDashboard() {
+interface SuperAdminDashboardProps {
+  viewMode?: 'overview' | 'labs';
+  onOpenLabsList?: () => void;
+}
+
+export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsList }: SuperAdminDashboardProps) {
   const [loading, setLoading] = useState(true);
   const [labs, setLabs] = useState<any[]>([]);
   const [pendingRecharges, setPendingRecharges] = useState<any[]>([]);
@@ -39,11 +48,16 @@ export default function SuperAdminDashboard() {
   const [stats, setStats] = useState({
     totalLabs: 0,
     activeLabs: 0,
+    expiringSoonCount: 0,
     expiredOrSuspendedLabs: 0,
     totalWalletLiability: 0,
+    totalWalletCredits: 0,
     totalSubscriptionRevenue: 0,
+    totalCashCollected: 0,
     pendingRechargeCount: 0
   });
+  const [labSearch, setLabSearch] = useState('');
+  const [labFilter, setLabFilter] = useState<'ALL' | 'ACTIVE' | 'EXPIRING' | 'EXPIRED'>('ALL');
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -259,6 +273,32 @@ export default function SuperAdminDashboard() {
     reader.readAsDataURL(file);
   };
 
+  const filteredLabs = useMemo(() => {
+    const q = labSearch.trim().toLowerCase();
+    return labs.filter((lab) => {
+      if (labFilter === 'ACTIVE' && lab.subscriptionStatus !== 'ACTIVE') return false;
+      if (labFilter === 'EXPIRING' && !(lab.subscriptionStatus === 'ACTIVE' && lab.daysRemaining <= 7)) return false;
+      if (labFilter === 'EXPIRED' && lab.subscriptionStatus === 'ACTIVE') return false;
+      if (!q) return true;
+      return (
+        lab.labName?.toLowerCase().includes(q) ||
+        lab.labCode?.toLowerCase().includes(q) ||
+        lab.owner?.name?.toLowerCase().includes(q) ||
+        lab.owner?.email?.toLowerCase().includes(q) ||
+        lab.email?.toLowerCase().includes(q)
+      );
+    });
+  }, [labs, labSearch, labFilter]);
+
+  const formatDateShort = (iso?: string | null) => {
+    if (!iso) return '—';
+    try {
+      return new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    } catch {
+      return '—';
+    }
+  };
+
   return (
     <div className="space-y-6 w-full min-w-0 max-w-full overflow-x-hidden">
       {/* SUPER ADMIN HERO */}
@@ -270,18 +310,33 @@ export default function SuperAdminDashboard() {
               <span>Platform Super Admin</span>
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-              Multi-Tenant Isolated SaaS
+              {viewMode === 'labs' ? 'All Labs • Plans & Revenue' : 'Multi-Tenant SaaS Overview'}
             </span>
           </div>
           <h3 className="text-lg sm:text-xl font-bold tracking-tight pt-1">
-            SaaS Pathology Labs Control Center (Lab 1 → Lab N)
+            {viewMode === 'labs'
+              ? `Provisioned Labs List (${labs.length} Labs) — Premium & Revenue Tracker`
+              : 'SaaS Pathology Control Center (Lab 1 → Lab N)'}
           </h3>
           <p className="text-xs text-slate-300">
-            Create &amp; manage customer pathology labs, configure Lab Name/Logo/Tests, control Subscription Plans (₹1,299 / ₹2,199 / ₹4,199), approve Wallet recharges, and set Independent Lab Mode.
+            {viewMode === 'labs'
+              ? 'Har Lab ka active Premium plan, expire hone mein bache din (days left), aur us Lab se mila total SaaS revenue track & manage karein.'
+              : 'Add customer Labs, set custom Logo & Blood/Sample Tests, manage Subscription Plans (₹1,299 / ₹2,199 / ₹4,199), approve Wallet recharges & track Revenue.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          {viewMode === 'overview' && onOpenLabsList && (
+            <button
+              type="button"
+              onClick={onOpenLabsList}
+              className="flex-1 sm:flex-initial flex items-center justify-center space-x-1.5 px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer"
+            >
+              <Building2 className="h-4 w-4" />
+              <span>View Labs ({labs.length})</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -326,17 +381,21 @@ export default function SuperAdminDashboard() {
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
           <p className="text-xs text-slate-500 font-semibold">Total SaaS Labs</p>
           <h4 className="text-2xl font-extrabold text-slate-800 mt-1">{stats.totalLabs}</h4>
-          <p className="text-[11px] text-emerald-600 font-medium mt-1">{stats.activeLabs} Active • {stats.expiredOrSuspendedLabs} Expired/Paused</p>
+          <p className="text-[11px] text-emerald-600 font-medium mt-1">
+            {stats.activeLabs} Active • {stats.expiringSoonCount} Expiring (≤7d) • {stats.expiredOrSuspendedLabs} Expired
+          </p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-xs text-slate-500 font-semibold">SaaS Subscription Revenue</p>
-          <h4 className="text-2xl font-extrabold text-blue-600 mt-1">₹{stats.totalSubscriptionRevenue.toLocaleString('en-IN')}</h4>
-          <p className="text-[11px] text-slate-400 mt-1">Plans: ₹1,299 / ₹2,199 / ₹4,199</p>
+          <p className="text-xs text-slate-500 font-semibold">Total Revenue Collected</p>
+          <h4 className="text-2xl font-extrabold text-blue-600 mt-1">₹{(stats.totalCashCollected || 0).toLocaleString('en-IN')}</h4>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Plans Paid: ₹{stats.totalSubscriptionRevenue.toLocaleString('en-IN')} • Wallet Credits: ₹{(stats.totalWalletCredits || 0).toLocaleString('en-IN')}
+          </p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-xs text-slate-500 font-semibold">Total Lab Wallet Balance</p>
+          <p className="text-xs text-slate-500 font-semibold">Active Lab Wallet Balances</p>
           <h4 className="text-2xl font-extrabold text-purple-600 mt-1">₹{stats.totalWalletLiability.toLocaleString('en-IN')}</h4>
-          <p className="text-[11px] text-slate-400 mt-1">Combined credits across labs</p>
+          <p className="text-[11px] text-slate-400 mt-1">Unspent balance held by Labs</p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
           <p className="text-xs text-slate-500 font-semibold">Pending UPI Recharges</p>
@@ -383,158 +442,371 @@ export default function SuperAdminDashboard() {
         </div>
       )}
 
-      {/* ALL LABS DIRECTORY */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden w-full min-w-0">
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h4 className="font-bold text-slate-800 text-sm">Provisioned Pathology Labs (Lab 1 → Lab {labs.length})</h4>
-            <p className="text-xs text-slate-400">Each Lab has isolated Patients, Staff, Test Catalog, Wallet Balance, and Independent Mode controls</p>
+      {/* VIEW MODE 1: OVERVIEW SNAPSHOT TABLE */}
+      {viewMode === 'overview' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden w-full min-w-0">
+          <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="font-bold text-slate-800 text-sm">Labs Subscription &amp; Revenue Overview</h4>
+              <p className="text-xs text-slate-400">Quick snapshot of each Lab&apos;s premium status, remaining validity &amp; revenue received</p>
+            </div>
+            {onOpenLabsList && (
+              <button
+                type="button"
+                onClick={onOpenLabsList}
+                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer shrink-0"
+              >
+                <span>Open Full Labs Page</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
-        </div>
 
-        <div className="divide-y divide-slate-100">
           {loading && labs.length === 0 ? (
             <div className="p-10 text-center text-xs font-semibold text-slate-500 flex flex-col items-center space-y-2">
               <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
-              <span>Loading Provisioned SaaS Labs...</span>
+              <span>Loading SaaS Overview...</span>
             </div>
-          ) : labs.map((lab) => (
-            <div key={lab.id} className="p-4 sm:p-5 hover:bg-slate-50/70 transition space-y-3 min-w-0 w-full">
-              <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 min-w-0 w-full">
-                <div className="flex items-start space-x-3 min-w-0 flex-1">
-                  {lab.logoUrl ? (
-                    <img src={lab.logoUrl} alt={lab.labName} className="h-12 w-12 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0" />
-                  ) : (
-                    <div className="h-12 w-12 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center font-mono font-bold text-xs shrink-0">
-                      {lab.labCode}
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[680px] text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] uppercase font-bold text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="py-3 px-4">Lab</th>
+                    <th className="py-3 px-4">Active Premium Plan</th>
+                    <th className="py-3 px-4">Days Remaining</th>
+                    <th className="py-3 px-4">Revenue Received</th>
+                    <th className="py-3 px-4">Wallet Balance</th>
+                    <th className="py-3 px-4 text-right">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {labs.map((lab) => (
+                    <tr key={lab.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center space-x-2.5">
+                          <span className="font-mono text-[11px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded">{lab.labCode}</span>
+                          <div>
+                            <p className="font-bold text-slate-800">{lab.labName}</p>
+                            <p className="text-[11px] text-slate-400">{lab.owner?.email || lab.email}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-bold text-slate-800">{lab.planName || lab.subscriptionPlan}</p>
+                        <p className="text-[11px] text-slate-400">Plan Fee: ₹{(lab.planPrice || 0).toLocaleString('en-IN')}</p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                          lab.subscriptionStatus !== 'ACTIVE'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : lab.daysRemaining <= 7
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        }`}>
+                          {lab.subscriptionStatus === 'ACTIVE' ? `${lab.daysRemaining} Days Left` : lab.subscriptionStatus}
+                        </span>
+                        <p className="text-[10px] text-slate-400 mt-0.5">Exp: {formatDateShort(lab.planExpiresAt)}</p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-extrabold text-emerald-700">₹{(lab.revenue?.totalReceived || 0).toLocaleString('en-IN')}</p>
+                        <p className="text-[10px] text-slate-400">
+                          Plans: ₹{lab.revenue?.planRevenue || 0} • Wallet TopUp: ₹{lab.revenue?.walletCredits || 0}
+                        </p>
+                      </td>
+                      <td className="py-3 px-4 font-bold text-purple-700">
+                        ₹{(lab.walletBalance || 0).toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        {onOpenLabsList && (
+                          <button
+                            type="button"
+                            onClick={onOpenLabsList}
+                            className="text-blue-600 hover:underline font-bold cursor-pointer"
+                          >
+                            Manage →
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VIEW MODE 2: FULL LABS DIRECTORY (PREMIUM, EXPIRY COUNTDOWN & PER-LAB REVENUE) */}
+      {viewMode === 'labs' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden w-full min-w-0">
+          <div className="p-4 sm:p-5 border-b border-slate-100 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h4 className="font-bold text-slate-800 text-sm">All Provisioned Pathology Labs ({filteredLabs.length} of {labs.length})</h4>
+                <p className="text-xs text-slate-400">Track har Lab ka Active Premium Plan, Expiry Countdown, aur Total SaaS Revenue Earned</p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={labSearch}
+                  onChange={(e) => setLabSearch(e.target.value)}
+                  placeholder="Search Lab name, LAB01, owner..."
+                  className="w-full pl-9 pr-8 py-2 text-xs border border-slate-300 rounded-xl bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                {labSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLabSearch('')}
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Filter Pills */}
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'ALL', label: `All Labs (${labs.length})` },
+                { id: 'ACTIVE', label: `Active (${stats.activeLabs})` },
+                { id: 'EXPIRING', label: `Expiring Soon ≤7d (${stats.expiringSoonCount})` },
+                { id: 'EXPIRED', label: `Expired / Suspended (${stats.expiredOrSuspendedLabs})` }
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setLabFilter(tab.id as any)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                    labFilter === tab.id
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100">
+            {loading && labs.length === 0 ? (
+              <div className="p-10 text-center text-xs font-semibold text-slate-500 flex flex-col items-center space-y-2">
+                <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+                <span>Loading Provisioned SaaS Labs...</span>
+              </div>
+            ) : filteredLabs.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-400">
+                No labs match current filter or search.
+              </div>
+            ) : filteredLabs.map((lab) => {
+              const totalDays = Math.max(1, lab.planTotalDays || 7);
+              const pctRemaining = lab.subscriptionStatus === 'ACTIVE'
+                ? Math.min(100, Math.max(4, Math.round(((lab.daysRemaining || 0) / totalDays) * 100)))
+                : 0;
+              const barColor = lab.subscriptionStatus !== 'ACTIVE'
+                ? 'bg-rose-500'
+                : lab.daysRemaining <= 7
+                ? 'bg-amber-500'
+                : 'bg-emerald-500';
+
+              return (
+                <div key={lab.id} className="p-4 sm:p-5 hover:bg-slate-50/70 transition space-y-3.5 min-w-0 w-full">
+                  <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 min-w-0 w-full">
+                    <div className="flex items-start space-x-3 min-w-0 flex-1">
+                      {lab.logoUrl ? (
+                        <img src={lab.logoUrl} alt={lab.labName} className="h-12 w-12 rounded-xl object-contain border border-slate-200 bg-white p-1 shrink-0" />
+                      ) : (
+                        <div className="h-12 w-12 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center font-mono font-bold text-xs shrink-0">
+                          {lab.labCode}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-mono text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded shrink-0">{lab.labCode}</span>
+                          <h5 className="font-bold text-slate-800 text-sm sm:text-base break-words">{lab.labName}</h5>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            lab.subscriptionStatus === 'ACTIVE'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}>
+                            {lab.subscriptionStatus}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1 break-words">
+                          Owner: <strong className="text-slate-700">{lab.owner?.name || 'Admin'}</strong> ({lab.owner?.email || lab.email}) • 📞 {lab.phone}
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap gap-x-3 gap-y-1">
+                          <span>🧪 {lab.counts?.tests || 0} Tests</span>
+                          <span>👥 {lab.counts?.staff || 0} Staff</span>
+                          <span>📋 {lab.counts?.orders || 0} Patient Orders (₹{(lab.revenue?.labPatientBilling || 0).toLocaleString('en-IN')})</span>
+                        </p>
+                      </div>
                     </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      <span className="font-mono text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded shrink-0">{lab.labCode}</span>
-                      <h5 className="font-bold text-slate-800 text-sm sm:text-base break-words">{lab.labName}</h5>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                        lab.subscriptionStatus === 'ACTIVE'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border-rose-200'
-                      }`}>
-                        {lab.subscriptionStatus} • {lab.subscriptionPlan} ({lab.daysRemaining}d left)
+
+                    {/* Quick Super Admin Actions */}
+                    <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWalletTargetLab(lab);
+                          setWalletAmount('1299');
+                          setWalletAction('CREDIT');
+                          setWalletNote('Super Admin Wallet Credit');
+                        }}
+                        className="px-3 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer shrink-0"
+                      >
+                        <Wallet className="h-3.5 w-3.5 shrink-0" />
+                        <span>+ Credit Wallet</span>
+                      </button>
+
+                      <select
+                        aria-label={`Grant Plan for ${lab.labName}`}
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) handleGrantPlan(lab.id, e.target.value);
+                        }}
+                        className="px-2.5 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold cursor-pointer max-w-full"
+                      >
+                        <option value="">Grant / Extend Plan...</option>
+                        {plans.map((p) => (
+                          <option key={p.code} value={p.code}>
+                            {p.name} (₹{p.price})
+                          </option>
+                        ))}
+                      </select>
+
+                      <label className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer shrink-0">
+                        {uploadingPdfLabId === lab.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileUp className="h-3.5 w-3.5" />}
+                        <span>Upload Tests PDF</span>
+                        <input
+                          type="file"
+                          accept=".pdf,application/pdf"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleDirectLabPdfUpload(lab.id, f);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleLabField(lab, 'isActive')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center space-x-1 cursor-pointer shrink-0 ${
+                          lab.isActive
+                            ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                        }`}
+                      >
+                        {lab.isActive ? <XCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                        <span>{lab.isActive ? 'Suspend Lab' : 'Activate Lab'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* HIGHLIGHTED 3-METRIC CARD ROW: PREMIUM PLAN | DAYS LEFT | REVENUE COLLECTED */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+                    {/* 1. Active Premium Plan + Validity Bar */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-slate-500 uppercase tracking-wider flex items-center space-x-1">
+                          <Crown className="h-3 w-3 text-amber-500" />
+                          <span>Active Premium Plan</span>
+                        </span>
+                        <span className="font-bold text-blue-700">₹{(lab.planPrice || 0).toLocaleString('en-IN')}</span>
+                      </div>
+                      <p className="text-xs font-extrabold text-slate-800">{lab.planName || lab.subscriptionPlan}</p>
+                      <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                        <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pctRemaining}%` }} />
+                      </div>
+                    </div>
+
+                    {/* 2. Kitne Din Bache Hain (Days Remaining & Expiry Date) */}
+                    <div className="space-y-1 md:border-l md:border-slate-200 md:pl-3">
+                      <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center space-x-1">
+                        <Clock className="h-3 w-3 text-blue-600" />
+                        <span>Premium Validity Left</span>
                       </span>
+                      <p className={`text-sm font-extrabold ${
+                        lab.subscriptionStatus !== 'ACTIVE'
+                          ? 'text-rose-600'
+                          : lab.daysRemaining <= 7
+                          ? 'text-amber-600'
+                          : 'text-emerald-700'
+                      }`}>
+                        {lab.subscriptionStatus === 'ACTIVE'
+                          ? `${lab.daysRemaining} Days Remaining`
+                          : `${lab.subscriptionStatus} (0 Days Left)`}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Start: {formatDateShort(lab.planStartedAt)} • Exp: <strong>{formatDateShort(lab.planExpiresAt)}</strong>
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-500 mt-1 break-words">
-                      Owner: <strong className="text-slate-700">{lab.owner?.name || 'Admin'}</strong> ({lab.owner?.email || lab.email}) • 📞 {lab.phone}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap gap-x-3 gap-y-1">
-                      <span>🧪 {lab.counts?.tests || 0} Tests</span>
-                      <span>👥 {lab.counts?.staff || 0} Staff</span>
-                      <span>📋 {lab.counts?.orders || 0} Orders</span>
-                      <span>💰 Wallet: <strong className="text-purple-700">₹{(lab.walletBalance || 0).toLocaleString('en-IN')}</strong></span>
-                    </p>
+
+                    {/* 3. Revenue Mila (Per-Lab SaaS Income + Wallet) */}
+                    <div className="space-y-1 md:border-l md:border-slate-200 md:pl-3">
+                      <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center space-x-1">
+                        <IndianRupee className="h-3 w-3 text-emerald-600" />
+                        <span>SaaS Revenue From This Lab</span>
+                      </span>
+                      <p className="text-sm font-extrabold text-slate-900">
+                        ₹{(lab.revenue?.totalReceived || 0).toLocaleString('en-IN')}
+                        <span className="text-[11px] font-semibold text-purple-700 ml-2">
+                          (Wallet Bal: ₹{(lab.walletBalance || 0).toLocaleString('en-IN')})
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Plans Paid: ₹{(lab.revenue?.planRevenue || 0).toLocaleString('en-IN')} • Wallet Top-Ups: ₹{(lab.revenue?.walletCredits || 0).toLocaleString('en-IN')}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Per-Lab Policy Toggles */}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 min-w-0 w-full">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLabField(lab, 'enableDoctorCommission')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
+                        lab.enableDoctorCommission
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
+                      <Stethoscope className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {lab.enableDoctorCommission
+                          ? 'Mode: Doctor Commission ON'
+                          : 'Mode: Independent Lab (No Dr. Commission)'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLabField(lab, 'allowTechReportApproval')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
+                        lab.allowTechReportApproval
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      <FileCheck className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {lab.allowTechReportApproval
+                          ? 'Sign-Off: Owner / Tech Enabled'
+                          : 'Sign-Off: Pathologist / Owner Only'}
+                      </span>
+                    </button>
                   </div>
                 </div>
-
-                {/* Quick Super Admin Actions */}
-                <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWalletTargetLab(lab);
-                      setWalletAmount('1299');
-                      setWalletAction('CREDIT');
-                      setWalletNote('Super Admin Wallet Credit');
-                    }}
-                    className="px-3 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer shrink-0"
-                  >
-                    <Wallet className="h-3.5 w-3.5 shrink-0" />
-                    <span>+ Credit Wallet</span>
-                  </button>
-
-                  <select
-                    aria-label={`Grant Plan for ${lab.labName}`}
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) handleGrantPlan(lab.id, e.target.value);
-                    }}
-                    className="px-2.5 py-1.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold cursor-pointer max-w-full"
-                  >
-                    <option value="">Grant / Extend Plan...</option>
-                    {plans.map((p) => (
-                      <option key={p.code} value={p.code}>
-                        {p.name} (₹{p.price})
-                      </option>
-                    ))}
-                  </select>
-
-                  <label className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer shrink-0">
-                    {uploadingPdfLabId === lab.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileUp className="h-3.5 w-3.5" />}
-                    <span>Upload Tests PDF</span>
-                    <input
-                      type="file"
-                      accept=".pdf,application/pdf"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleDirectLabPdfUpload(lab.id, f);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={() => handleToggleLabField(lab, 'isActive')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center space-x-1 cursor-pointer shrink-0 ${
-                      lab.isActive
-                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
-                        : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                    }`}
-                  >
-                    {lab.isActive ? <XCircle className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                    <span>{lab.isActive ? 'Suspend Lab' : 'Activate Lab'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Per-Lab Policy Toggles */}
-              <div className="flex flex-wrap items-center gap-2 pt-1 min-w-0 w-full">
-                <button
-                  type="button"
-                  onClick={() => handleToggleLabField(lab, 'enableDoctorCommission')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
-                    lab.enableDoctorCommission
-                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                      : 'bg-amber-50 text-amber-800 border-amber-300'
-                  }`}
-                >
-                  <Stethoscope className="h-3 w-3 shrink-0" />
-                  <span className="truncate">
-                    {lab.enableDoctorCommission
-                      ? 'Mode: Doctor Commission ON'
-                      : 'Mode: Independent Lab (No Dr. Commission)'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleToggleLabField(lab, 'allowTechReportApproval')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
-                    lab.allowTechReportApproval
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-slate-50 text-slate-600 border-slate-200'
-                  }`}
-                >
-                  <FileCheck className="h-3 w-3 shrink-0" />
-                  <span className="truncate">
-                    {lab.allowTechReportApproval
-                      ? 'Sign-Off: Owner / Tech Enabled'
-                      : 'Sign-Off: Pathologist / Owner Only'}
-                  </span>
-                </button>
-              </div>
-            </div>
-          ))}
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* ADD NEW LAB MODAL (SUPER ADMIN PROVISIONING WIZARD) */}
       {showAddLabModal && (

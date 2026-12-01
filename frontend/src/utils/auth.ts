@@ -144,7 +144,7 @@ export function getRoleTheme(role: string): {
         color: 'bg-indigo-700',
         badge: 'bg-indigo-50 text-indigo-800 border-indigo-200',
         icon: Building2,
-        allowedTabs: ['super-admin']
+        allowedTabs: ['super-admin', 'super-admin-labs']
       };
     case 'LAB_ADMIN':
     default:

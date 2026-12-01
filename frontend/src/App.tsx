@@ -400,6 +400,7 @@ export default function App() {
           <nav className="p-3 space-y-1.5 flex-1 overflow-y-auto">
             {[
               { id: 'super-admin', label: 'SaaS Super Admin', icon: Crown },
+              { id: 'super-admin-labs', label: 'Labs', icon: Building2 },
               { id: 'dashboard', label: "Today's Desk", icon: Activity },
               { id: 'patients', label: 'Patients List', icon: Users },
               { id: 'samples', label: 'Sample Barcodes', icon: QrCode },
@@ -473,6 +474,7 @@ export default function App() {
             <h2 className="text-sm sm:text-base lg:text-lg font-bold text-slate-800 capitalize truncate">
               {selectedOrderForEntry ? 'Enter Test Values' : (
                 activeTab === 'super-admin' ? 'SaaS Super Admin Console' :
+                activeTab === 'super-admin-labs' ? 'Labs, Subscriptions & Revenue' :
                 activeTab === 'dashboard' ? "Today's Lab Desk" :
                 activeTab === 'patients' ? 'Registered Patients' :
                 activeTab === 'samples' ? 'Sample & Barcodes' :
@@ -534,7 +536,7 @@ export default function App() {
 
             {/* Staff Role Switcher & User Profile Menu */}
             <div className="flex items-center space-x-2 shrink-0 pl-2 border-l border-slate-200">
-              {(currentUser.role === 'LAB_ADMIN' || currentUser.role === 'SUPER_ADMIN') && (
+              {currentUser.role === 'LAB_ADMIN' && (
                 <button
                   onClick={() => {
                     setLoginModalInitialTab('register');
@@ -650,9 +652,12 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 0: SAAS SUPER ADMIN CONSOLE */}
-          {activeTab === 'super-admin' && currentUser.role === 'SUPER_ADMIN' ? (
-            <SuperAdminDashboard />
+          {/* TAB 0: SAAS SUPER ADMIN CONSOLE (OVERVIEW & LABS LIST) */}
+          {(activeTab === 'super-admin' || activeTab === 'super-admin-labs') && currentUser.role === 'SUPER_ADMIN' ? (
+            <SuperAdminDashboard
+              viewMode={activeTab === 'super-admin-labs' ? 'labs' : 'overview'}
+              onOpenLabsList={() => setActiveTab('super-admin-labs')}
+            />
           ) : selectedOrderForEntry ? (
             <TechnicianEntry 
               order={selectedOrderForEntry}

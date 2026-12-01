@@ -96,6 +96,8 @@ export function computeTenantSubscriptionState(tenant: {
 
 export function formatTenantSummary(tenant: any) {
   const sub = computeTenantSubscriptionState(tenant);
+  const planKey = tenant.subscriptionPlan || 'TRIAL';
+  const planMeta = SAAS_PLANS[planKey] || SAAS_PLANS.TRIAL;
   return {
     id: tenant.id,
     labCode: tenant.labCode || 'LAB01',
@@ -109,7 +111,10 @@ export function formatTenantSummary(tenant: any) {
     isActive: Boolean(tenant.isActive),
     enableDoctorCommission: tenant.enableDoctorCommission !== false,
     allowTechReportApproval: Boolean(tenant.allowTechReportApproval),
-    subscriptionPlan: tenant.subscriptionPlan || 'TRIAL',
+    subscriptionPlan: planKey,
+    planName: planMeta.name,
+    planPrice: planMeta.price,
+    planTotalDays: planMeta.durationDays,
     subscriptionStatus: sub.effectiveStatus,
     planStartedAt: tenant.planStartedAt ? new Date(tenant.planStartedAt).toISOString() : null,
     planExpiresAt: tenant.planExpiresAt ? new Date(tenant.planExpiresAt).toISOString() : null,
@@ -303,34 +308,74 @@ class SaasService {
       }
     });
 
-    const pendingRecharges = await prisma.walletTransaction.findMany({
-      where: { status: 'PENDING', type: 'CREDIT_UPI_MANUAL' },
-      include: { tenant: { select: { id: true, labCode: true, labName: true, email: true } } },
-      orderBy: { createdAt: 'desc' }
-    });
+    const [pendingRecharges, subByTenant, creditByTenant, billingByTenant] = await Promise.all([
+      prisma.walletTransaction.findMany({
+        where: { status: 'PENDING', type: 'CREDIT_UPI_MANUAL' },
+        include: { tenant: { select: { id: true, labCode: true, labName: true, email: true } } },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.subscriptionLog.groupBy({
+        by: ['tenantId'],
+        _sum: { price: true },
+        _count: { id: true }
+      }),
+      prisma.walletTransaction.groupBy({
+        by: ['tenantId'],
+        where: { status: 'COMPLETED', type: { startsWith: 'CREDIT' } },
+        _sum: { amount: true }
+      }),
+      prisma.testOrder.groupBy({
+        by: ['tenantId'],
+        _sum: { totalAmount: true }
+      })
+    ]);
 
-    const subStats = await prisma.subscriptionLog.aggregate({
-      _sum: { price: true }
-    });
+    const subMap = new Map(subByTenant.map((r) => [r.tenantId, { sum: Math.round(r._sum.price || 0), count: r._count.id }]));
+    const creditMap = new Map(creditByTenant.map((r) => [r.tenantId, Math.round(r._sum.amount || 0)]));
+    const billingMap = new Map(billingByTenant.map((r) => [r.tenantId, Math.round(r._sum.totalAmount || 0)]));
 
-    return {
-      labs: labs.map((l) => ({
-        ...formatTenantSummary(l),
+    const formattedLabs = labs.map((l) => {
+      const summary = formatTenantSummary(l);
+      const subInfo = subMap.get(l.id) || { sum: 0, count: 0 };
+      const walletCredits = Math.max(creditMap.get(l.id) || 0, Math.round(l.walletBalance || 0));
+      const labPatientBilling = billingMap.get(l.id) || 0;
+      const planRevenue = subInfo.sum;
+      return {
+        ...summary,
         owner: l.users[0] || null,
         counts: {
           staff: l._count.users,
           patients: l._count.patients,
           orders: l._count.orders,
           tests: l._count.labTestCatalog
+        },
+        revenue: {
+          planRevenue,
+          walletCredits,
+          totalReceived: Math.max(planRevenue, walletCredits),
+          planRenewalsCount: subInfo.count,
+          labPatientBilling
         }
-      })),
+      };
+    });
+
+    const totalSubscriptionRevenue = formattedLabs.reduce((s, l) => s + l.revenue.planRevenue, 0);
+    const totalWalletCredits = formattedLabs.reduce((s, l) => s + l.revenue.walletCredits, 0);
+    const totalCashCollected = formattedLabs.reduce((s, l) => s + l.revenue.totalReceived, 0);
+    const expiringSoonCount = formattedLabs.filter((l) => l.subscriptionStatus === 'ACTIVE' && l.daysRemaining <= 7).length;
+
+    return {
+      labs: formattedLabs,
       pendingRecharges,
       platformStats: {
-        totalLabs: labs.length,
-        activeLabs: labs.filter((l) => computeTenantSubscriptionState(l).effectiveStatus === 'ACTIVE').length,
-        expiredOrSuspendedLabs: labs.filter((l) => computeTenantSubscriptionState(l).effectiveStatus !== 'ACTIVE').length,
+        totalLabs: formattedLabs.length,
+        activeLabs: formattedLabs.filter((l) => l.subscriptionStatus === 'ACTIVE').length,
+        expiringSoonCount,
+        expiredOrSuspendedLabs: formattedLabs.filter((l) => l.subscriptionStatus !== 'ACTIVE').length,
         totalWalletLiability: Math.round(labs.reduce((s, l) => s + (l.walletBalance || 0), 0)),
-        totalSubscriptionRevenue: Math.round(subStats._sum.price || 0),
+        totalWalletCredits,
+        totalSubscriptionRevenue,
+        totalCashCollected,
         pendingRechargeCount: pendingRecharges.length
       }
     };
