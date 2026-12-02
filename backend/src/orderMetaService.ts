@@ -18,31 +18,7 @@ class OrderMetaService {
   private seededFromJson = false;
 
   public async ensureLegacyImported() {
-    if (this.seededFromJson) return;
     this.seededFromJson = true;
-    try {
-      const existingCount = await prisma.orderMetaRecord.count();
-      if (existingCount === 0 && fs.existsSync(LEGACY_META_FILE)) {
-        const raw = JSON.parse(fs.readFileSync(LEGACY_META_FILE, 'utf8'));
-        for (const [orderNumber, meta] of Object.entries<any>(raw)) {
-          await prisma.orderMetaRecord.upsert({
-            where: { orderNumber },
-            create: {
-              orderNumber,
-              tests: meta.tests || 'Complete Blood Count (CBC)',
-              testsListJson: Array.isArray(meta.testsList) ? meta.testsList : [],
-              testResultsJson: Array.isArray(meta.testResults) ? meta.testResults : [],
-              notes: meta.notes || '',
-              approvedByName: meta.approvedByName || null
-            },
-            update: {}
-          });
-        }
-        console.log('☁️ Migrated legacy orders_meta.json into Neon Cloud PostgreSQL!');
-      }
-    } catch (e) {
-      console.log('OrderMeta migration note:', e);
-    }
   }
 
   public async saveOrderInit(orderNumber: string, tests: string, testsList: any[] = [], tenantId?: string) {

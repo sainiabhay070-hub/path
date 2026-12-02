@@ -95,62 +95,12 @@ class EmployeeMetaService {
     if (this.migrated) return;
     this.migrated = true;
     try {
-      const existingProfiles = await prisma.employeeProfileRecord.count();
-      if (existingProfiles === 0 && fs.existsSync(LEGACY_META_FILE)) {
-        const raw = JSON.parse(fs.readFileSync(LEGACY_META_FILE, 'utf8'));
-        const profiles = raw.profiles || {};
-        const tokenInvalidBefore = raw.tokenInvalidBefore || {};
-
-        for (const [userId, p] of Object.entries<any>(profiles)) {
-          const invalidTs = Number(tokenInvalidBefore[userId] || 0);
-          await prisma.employeeProfileRecord.upsert({
-            where: { userId },
-            create: {
-              userId,
-              empCode: p.empCode || `EMP-${crypto.randomInt(1001, 9999)}`,
-              phone: p.phone || '+91 98100 00000',
-              department: p.department || 'General Lab',
-              designation: p.designation || 'Staff',
-              shift: p.shift || 'Morning Shift',
-              joiningDate: p.joiningDate || new Date().toISOString().split('T')[0],
-              salary: Number(p.salary || 25000),
-              attendanceStatus: p.attendanceStatus || 'ON_DUTY',
-              lastLoginAt: p.lastLoginAt || null,
-              lastLoginIp: p.lastLoginIp || null,
-              tokenInvalidBefore: invalidTs
-            },
-            update: {}
-          });
-          if (invalidTs > 0) this.tokenInvalidCache.set(userId, invalidTs);
-        }
-
-        const logs = Array.isArray(raw.auditLogs) ? raw.auditLogs : [];
-        for (const l of logs.slice(0, 100)) {
-          await prisma.authAuditLogRecord.upsert({
-            where: { id: l.id },
-            create: {
-              id: l.id,
-              userId: l.userId || null,
-              employeeName: l.employeeName || 'Staff',
-              email: l.email || '',
-              role: l.role || null,
-              action: l.action || 'LOGIN_SUCCESS',
-              details: l.details || '',
-              ipAddress: l.ipAddress || 'unknown',
-              timestamp: l.timestamp ? new Date(l.timestamp) : new Date()
-            },
-            update: {}
-          });
-        }
-        console.log('☁️ Employee HR profiles & audit logs migrated into Neon Cloud PostgreSQL!');
-      } else {
-        const rows = await prisma.employeeProfileRecord.findMany({
-          where: { tokenInvalidBefore: { gt: 0 } },
-          select: { userId: true, tokenInvalidBefore: true }
-        });
-        for (const r of rows) {
-          this.tokenInvalidCache.set(r.userId, r.tokenInvalidBefore);
-        }
+      const rows = await prisma.employeeProfileRecord.findMany({
+        where: { tokenInvalidBefore: { gt: 0 } },
+        select: { userId: true, tokenInvalidBefore: true }
+      });
+      for (const r of rows) {
+        this.tokenInvalidCache.set(r.userId, r.tokenInvalidBefore);
       }
     } catch (e) {
       console.log('EmployeeMeta init note:', e);

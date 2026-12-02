@@ -35,13 +35,6 @@ import { validatePasswordClient } from '../utils/security';
 
 export type { StaffUser };
 
-const DEMO_PASSWORDS: Record<string, string> = {
-  'pathologist@citypathlab.com': 'path@123',
-  'tech@citypathlab.com': 'tech@123',
-  'reception@citypathlab.com': 'rec@123',
-  'admin@citypathlab.com': 'admin@123'
-};
-
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -413,7 +406,6 @@ export default function LoginModal({
                 const Icon = staff.icon || Users;
                 const isSelected = currentUser?.id === staff.id;
                 const isSuspended = staff.isActive === false;
-                const demoPwd = DEMO_PASSWORDS[staff.email];
                 const isPromptOpen = pendingSwitchUser?.id === staff.id;
 
                 return (
@@ -463,17 +455,6 @@ export default function LoginModal({
                         <span className="text-[11px] font-bold text-rose-600 shrink-0">Blocked</span>
                       ) : (
                         <div className="flex items-center space-x-1.5 shrink-0">
-                          {demoPwd && (
-                            <button
-                              type="button"
-                              disabled={isLoggingIn}
-                              onClick={() => authenticateAndSwitch(staff.email, demoPwd)}
-                              className="text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition cursor-pointer"
-                              title={`Authenticate using demo password (${demoPwd})`}
-                            >
-                              ⚡ Demo Auth
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -483,7 +464,7 @@ export default function LoginModal({
                             }}
                             className="text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 px-2.5 py-1 rounded-lg transition cursor-pointer"
                           >
-                            Password →
+                            Switch Account →
                           </button>
                         </div>
                       )}
@@ -545,7 +526,7 @@ export default function LoginModal({
                     required
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="e.g. pathologist@citypathlab.com"
+                    placeholder="Enter employee email"
                     className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
                   />
                 </div>
@@ -570,26 +551,6 @@ export default function LoginModal({
                   >
                     {showLoginPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-100 rounded-xl border border-slate-200">
-                <p className="text-[11px] font-bold text-slate-600 mb-2">⚡ Fill Demo Credentials:</p>
-                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                  {Object.entries(DEMO_PASSWORDS).map(([em, pwd]) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => {
-                        setLoginEmail(em);
-                        setLoginPassword(pwd);
-                        setLoginError('');
-                      }}
-                      className="p-1.5 bg-white border border-slate-200 rounded-lg hover:border-blue-400 text-left font-medium text-slate-700 cursor-pointer truncate"
-                    >
-                      <span className="font-bold">{em.split('@')[0]}:</span> {pwd}
-                    </button>
-                  ))}
                 </div>
               </div>
 

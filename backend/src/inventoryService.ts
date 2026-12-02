@@ -139,33 +139,15 @@ class InventoryService {
     try {
       const count = await prisma.inventoryItemRecord.count({ where: { tenantId } });
       if (count === 0) {
-        let seedItems = INITIAL_ITEMS;
-        let seedLogs: InventoryLog[] = [];
-
-        const totalGlobal = await prisma.inventoryItemRecord.count();
-        if (totalGlobal === 0 && fs.existsSync(LEGACY_DATA_FILE)) {
-          try {
-            const parsed = JSON.parse(fs.readFileSync(LEGACY_DATA_FILE, 'utf8'));
-            if (Array.isArray(parsed.items) && parsed.items.length > 0) seedItems = parsed.items;
-            if (Array.isArray(parsed.logs)) seedLogs = parsed.logs;
-          } catch {}
-        }
-
         const prefix = tenantId.slice(0, 8);
         await prisma.inventoryItemRecord.createMany({
-          data: seedItems.map((i) => ({
+          data: INITIAL_ITEMS.map((i) => ({
             ...i,
             id: `${prefix}-${i.code.toLowerCase()}`,
             tenantId
           })),
           skipDuplicates: true
         });
-        if (seedLogs.length > 0 && totalGlobal === 0) {
-          await prisma.inventoryLogRecord.createMany({
-            data: seedLogs.slice(0, 50).map((l) => ({ ...l, tenantId })),
-            skipDuplicates: true
-          });
-        }
       }
       this.seededTenants.add(tenantId);
     } catch (e) {

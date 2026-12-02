@@ -15,3 +15,6 @@ generated/
 .revoked_tokens.json
 backend/data/.server_secrets.json
 backend/data/.revoked_tokens.json
+backend/data/employees_meta.json
+backend/data/inventory.json
+backend/data/orders_meta.json

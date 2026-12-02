@@ -115,19 +115,10 @@ async function getOrCreateDefaultDoctors(tenantId: string) {
     if (count === 0) {
       await prisma.doctor.createMany({
         data: [
-          { tenantId, fullName: 'Self / Walk-in', degree: 'N/A', hospital: 'Counter Walk-in', phone: '0000000000', commissionPct: 0.0 },
-          { tenantId, fullName: 'Dr. A. K. Sharma', degree: 'MD (Internal Medicine)', hospital: 'City Heart & Care Clinic', phone: '9811223344', commissionPct: 15.0 },
-          { tenantId, fullName: 'Dr. Priya Patel', degree: 'MBBS, DGO (Gynecologist)', hospital: 'Mother & Child Hospital', phone: '9822334455', commissionPct: 10.0 },
-          { tenantId, fullName: 'Dr. Vikram Malhotra', degree: 'MS (General Surgery)', hospital: 'Metro Multispeciality', phone: '9833445566', commissionPct: 12.0 },
-          { tenantId, fullName: 'Dr. Harit Bansal', degree: 'MBBS, MD (General Physician)', hospital: 'Civil Hospital', phone: '8975484651', commissionPct: 15.0 },
-          { tenantId, fullName: 'Dr. Sanjay Gupta', degree: 'MD, DM (Cardiologist)', hospital: 'Apex Heart Institute', phone: '9811002233', commissionPct: 15.0 },
-          { tenantId, fullName: 'Dr. Neha Agarwal', degree: 'MD (Pediatrician)', hospital: 'Kiddies Child Care', phone: '9822114455', commissionPct: 10.0 },
-          { tenantId, fullName: 'Dr. R. K. Verma', degree: 'MS (Orthopedics / Bone Specialist)', hospital: 'Bone & Joint Hospital', phone: '9833225566', commissionPct: 12.0 },
-          { tenantId, fullName: 'Dr. Sunita Deshmukh', degree: 'MD (Diabetologist & Endocrine)', hospital: 'Diabetes & Thyroid Clinic', phone: '9844336677', commissionPct: 15.0 },
-          { tenantId, fullName: 'Dr. Manish Tiwari', degree: 'MD (Pulmonologist / Chest)', hospital: 'Allergy & Respiratory Care', phone: '9855447788', commissionPct: 12.0 }
+          { tenantId, fullName: 'Self / Walk-in', degree: 'N/A', hospital: 'Counter Walk-in', phone: '0000000000', commissionPct: 0.0 }
         ]
       });
-      console.log('🩺 Complete Referring Doctors Panel initialized on Cloud DB!');
+      console.log('🩺 Initialized clean default Walk-in referral counter on Cloud DB');
     }
   } catch (e) {
     console.log('Doctor initialization note:', e);

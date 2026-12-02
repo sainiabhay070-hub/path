@@ -193,7 +193,7 @@ class SaasService {
             subscriptionPlan: '12_MONTH',
             subscriptionStatus: 'ACTIVE',
             planExpiresAt: oneYearFromNow,
-            walletBalance: 5000,
+            walletBalance: 0,
             branches: {
               create: {
                 name: 'Central Lab Branch',
