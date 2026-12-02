@@ -92,6 +92,18 @@ export function clearAuthSession() {
   localStorage.removeItem(AUTH_USER_KEY);
 }
 
+export function getStoredAuthUser(): StaffUser | null {
+  try {
+    const raw = localStorage.getItem(AUTH_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.id || !parsed.role) return null;
+    return mapEmployeeToUser(parsed, parsed.title);
+  } catch {
+    return null;
+  }
+}
+
 export function getRoleTheme(role: string): {
   title: string;
   color: string;
@@ -209,6 +221,8 @@ export function initAuthInterceptors() {
   if (interceptorsInitialized) return;
   interceptorsInitialized = true;
 
+  axios.defaults.timeout = 45000;
+
   axios.interceptors.request.use((config) => {
     const token = getAuthToken();
     if (token) {
@@ -220,9 +234,29 @@ export function initAuthInterceptors() {
 
   axios.interceptors.response.use(
     (response) => response,
-    (error) => {
+    async (error) => {
+      const config = error?.config as any;
       const status = error?.response?.status;
-      const reqUrl: string = error?.config?.url || '';
+      const method = String(config?.method || 'get').toLowerCase();
+      const isTransientGateway =
+        !error?.response || status === 502 || status === 503 || status === 504;
+
+      if (
+        config &&
+        isTransientGateway &&
+        (method === 'get' || config._coldRetry === true) &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        const retryCount = Number(config._retryCount || 0);
+        if (retryCount < 3) {
+          config._retryCount = retryCount + 1;
+          const waitMs = 1200 * config._retryCount;
+          await new Promise((r) => setTimeout(r, waitMs));
+          return axios(config);
+        }
+      }
+
+      const reqUrl: string = config?.url || '';
       const isAuthEndpoint = reqUrl.includes('/api/auth/login') || reqUrl.includes('/api/auth/register-staff');
       if (!isAuthEndpoint && (status === 401 || (status === 403 && error?.response?.data?.error?.includes('suspended')))) {
         clearAuthSession();

@@ -436,12 +436,35 @@ app.get('/api/orders', requireActiveAuth, async (req: AuthenticatedRequest, res:
 // -------------------------------------------------------------
 // 5. CREATE NEW PATIENT & ORDER (Canonical Server Pricing & Tenant Isolation)
 // -------------------------------------------------------------
+const recentOrderIdempotency = new Map<string, { expiresAt: number; payload: any }>();
+
 app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRole(['RECEPTIONIST', 'LAB_ADMIN', 'PHLEBOTOMIST', 'TECHNICIAN', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { fullName, age, gender, phone, doctor, testsList, discount } = req.body;
+    const { fullName, age, gender, phone, doctor, testsList, discount, clientRequestId } = req.body;
     const tenant = await resolveActiveLabTenant(req);
-    const branchId = tenant.branches[0]!.id;
     const role = req.user!.role;
+
+    const cleanReqId = typeof clientRequestId === 'string' ? sanitizeString(clientRequestId, 80) : '';
+    const idemKey = cleanReqId ? `${tenant.id}:${cleanReqId}` : '';
+    if (idemKey) {
+      const cached = recentOrderIdempotency.get(idemKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return res.status(200).json(cached.payload);
+      }
+    }
+
+    let branchId = tenant.branches?.[0]?.id;
+    if (!branchId) {
+      const fallbackBranch = await prisma.branch.create({
+        data: {
+          tenantId: tenant.id,
+          name: `${tenant.labName} — Main Branch`,
+          city: 'Main City',
+          phone: tenant.phone
+        }
+      });
+      branchId = fallbackBranch.id;
+    }
 
     if (!['LAB_ADMIN', 'SUPER_ADMIN', 'RECEPTIONIST', 'PHLEBOTOMIST'].includes(role)) {
       const techAllowed = role === 'TECHNICIAN' && tenant.allowTechPatientRegistration;
@@ -563,14 +586,19 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
       }
     });
 
-    // 5. Auto-deduct reagents from Lab's isolated inventory audit
-    const inventoryResult = await inventoryService.deductForOrder(tenant.id, orderNumber, cleanName, canonicalTests);
+    // 5. Auto-deduct reagents from Lab's isolated inventory audit (non-blocking safeguard)
+    let inventoryResult: { deducted: string[] } = { deducted: [] };
+    try {
+      inventoryResult = await inventoryService.deductForOrder(tenant.id, orderNumber, cleanName, canonicalTests);
+    } catch (invErr) {
+      console.error('Inventory deduction warning:', invErr);
+    }
 
     // 6. Persist canonical ordered tests list in PostgreSQL OrderMetaRecord scoped to tenant
     const testsStr = canonicalTests.map((t) => t.name).join(', ');
     await orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests, tenant.id);
 
-    await employeeMetaService.recordAudit({
+    employeeMetaService.recordAudit({
       tenantId: tenant.id,
       userId: req.user!.id,
       employeeName: req.user!.name,
@@ -579,9 +607,9 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
       action: 'STATUS_CHANGED',
       details: `Registered Patient ${cleanName} (${orderNumber}) • ${canonicalTests.length} tests • Bill ₹${order.totalAmount}`,
       ipAddress: getClientIp(req)
-    });
+    }).catch((audErr) => console.error('Order audit log warning:', audErr));
 
-    res.status(201).json({
+    const responsePayload = {
       success: true,
       id: order.orderNumber,
       uhid: patient.uhid,
@@ -598,7 +626,22 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
       status: 'SAMPLE_COLLECTED',
       badge: 'bg-purple-50 text-purple-700 border-purple-200',
       inventoryDeducted: inventoryResult.deducted
-    });
+    };
+
+    if (idemKey) {
+      recentOrderIdempotency.set(idemKey, {
+        expiresAt: Date.now() + 5 * 60 * 1000,
+        payload: responsePayload
+      });
+      if (recentOrderIdempotency.size > 300) {
+        const now = Date.now();
+        for (const [k, v] of recentOrderIdempotency.entries()) {
+          if (v.expiresAt <= now) recentOrderIdempotency.delete(k);
+        }
+      }
+    }
+
+    res.status(201).json(responsePayload);
 
   } catch (error) {
     console.error('Error creating patient order:', error);

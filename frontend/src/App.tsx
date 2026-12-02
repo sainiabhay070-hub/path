@@ -50,6 +50,7 @@ import {
   initAuthInterceptors,
   getAuthToken,
   clearAuthSession,
+  getStoredAuthUser,
   mapEmployeeToUser
 } from './utils/auth';
 
@@ -253,9 +254,18 @@ export default function App() {
           clearAuthSession();
         }
       } catch (err: any) {
-        clearAuthSession();
-        if (err?.response?.data?.error) {
-          setAuthNotice(err.response.data.error);
+        const errStatus = err?.response?.status;
+        if (errStatus === 401 || errStatus === 403) {
+          clearAuthSession();
+          if (err?.response?.data?.error) {
+            setAuthNotice(err.response.data.error);
+          }
+        } else {
+          // Keep cached user when backend was momentarily waking up / offline
+          const cached = getStoredAuthUser();
+          if (cached) {
+            setCurrentUser(cached);
+          }
         }
       } finally {
         setIsVerifyingAuth(false);
@@ -272,6 +282,30 @@ export default function App() {
     window.addEventListener('plms:auth-expired', handleExpired);
     return () => window.removeEventListener('plms:auth-expired', handleExpired);
   }, []);
+
+  // Keep Render/Neon backend warm while operator tab is open so idle pauses don't fail requests
+  useEffect(() => {
+    if (!currentUser) return;
+    let lastPingAt = Date.now();
+    const pingHealth = () => {
+      lastPingAt = Date.now();
+      fetch(`${API_BASE_URL}/api/health`).catch(() => {});
+    };
+
+    const intervalId = window.setInterval(pingHealth, 8 * 60 * 1000);
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastPingAt > 3 * 60 * 1000) {
+        pingHealth();
+      }
+    };
+    window.addEventListener('focus', onVisibleOrFocus);
+    document.addEventListener('visibilitychange', onVisibleOrFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onVisibleOrFocus);
+      document.removeEventListener('visibilitychange', onVisibleOrFocus);
+    };
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (currentUser) {

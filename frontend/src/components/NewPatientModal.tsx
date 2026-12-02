@@ -61,6 +61,7 @@ export default function NewPatientModal({
   const [showBarcodePreview, setShowBarcodePreview] = useState(false);
   const [newOrderData, setNewOrderData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [savingStatusText, setSavingStatusText] = useState('Saving Patient Order...');
 
   // Category, Subcategory & Short-Form Search Filters
   const [activeCategory, setActiveCategory] = useState('All');
@@ -94,10 +95,14 @@ export default function NewPatientModal({
     setCatalogError('');
     setCatalogLoading(true);
 
+    // Warm up Render/Neon backend immediately while loading doctors & tests
+    fetch(`${API_BASE_URL}/api/health`).catch(() => {});
+
     axios.get(`${API_BASE_URL}/api/doctors`)
       .then(res => {
         if (Array.isArray(res.data)) {
           setDoctorList(res.data);
+          setDoctorsError('');
         }
       })
       .catch(e => {
@@ -110,6 +115,7 @@ export default function NewPatientModal({
         if (res.data && Array.isArray(res.data.tests)) {
           setCatalogTests(res.data.tests);
           setCatalogCategories(res.data.categories || []);
+          setCatalogError('');
         }
       })
       .catch(e => {
@@ -186,29 +192,65 @@ export default function NewPatientModal({
     }
 
     setIsLoading(true);
-    try {
-      // 🚀 SEND DATA TO BACKEND REST API (Canonical pricing enforced on server)
-      const response = await axios.post(`${API_BASE_URL}/api/orders`, {
-        fullName,
-        age,
-        gender,
-        phone,
-        doctor,
-        testsList: selectedTests,
-        discount
-      });
+    setSavingStatusText('Saving Patient Order...');
+    const clientRequestId = `REQ-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const payload = {
+      fullName,
+      age,
+      gender,
+      phone,
+      doctor,
+      testsList: selectedTests.map((t) => ({ id: t.id, code: t.code, name: t.name })),
+      discount,
+      clientRequestId
+    };
 
-      const savedOrder = response.data;
+    try {
+      let response: any = null;
+      let lastError: any = null;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          if (attempt > 0) {
+            setSavingStatusText(`Waking Cloud Server (Retry ${attempt}/2)...`);
+            await fetch(`${API_BASE_URL}/api/health`).catch(() => {});
+            await new Promise((r) => setTimeout(r, 2000));
+            setSavingStatusText('Saving Patient Order...');
+          }
+          response = await axios.post(`${API_BASE_URL}/api/orders`, payload);
+          break;
+        } catch (err: any) {
+          lastError = err;
+          const st = err?.response?.status;
+          const canRetryCold = !err?.response || st === 502 || st === 503 || st === 504;
+          if (!canRetryCold || attempt === 2 || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+            throw err;
+          }
+        }
+      }
+
+      const savedOrder = response?.data;
+      if (!savedOrder) throw lastError || new Error('Empty response from server');
       setNewOrderData(savedOrder);
       onPatientRegistered(savedOrder);
       setShowBarcodePreview(true);
 
     } catch (error: any) {
       console.error('Error saving to cloud database:', error);
-      const errMsg = error?.response?.data?.error || 'Failed to save patient order. Check your connection or permissions.';
-      alert(errMsg);
+      const serverMsg = error?.response?.data?.error;
+      const errStatus = error?.response?.status;
+      if (serverMsg) {
+        alert(serverMsg);
+      } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        alert('Internet connection appears offline. Reconnect WiFi/data and click Confirm Order again.');
+      } else if (!errStatus || errStatus === 502 || errStatus === 503 || errStatus === 504) {
+        alert('Cloud server was waking up from idle sleep (or temporary connection drop). Server is awake now — please click Confirm Order once more.');
+      } else {
+        alert(`Failed to save patient order (HTTP ${errStatus}). Please try again.`);
+      }
     } finally {
       setIsLoading(false);
+      setSavingStatusText('Saving Patient Order...');
     }
   };
 
@@ -726,7 +768,7 @@ export default function NewPatientModal({
                 {isLoading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Saving Patient Order...</span>
+                    <span>{savingStatusText}</span>
                   </>
                 ) : (
                   <>
