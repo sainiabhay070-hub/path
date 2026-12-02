@@ -436,11 +436,22 @@ app.get('/api/orders', requireActiveAuth, async (req: AuthenticatedRequest, res:
 // -------------------------------------------------------------
 // 5. CREATE NEW PATIENT & ORDER (Canonical Server Pricing & Tenant Isolation)
 // -------------------------------------------------------------
-app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRole(['RECEPTIONIST', 'LAB_ADMIN', 'PHLEBOTOMIST']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRole(['RECEPTIONIST', 'LAB_ADMIN', 'PHLEBOTOMIST', 'TECHNICIAN', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { fullName, age, gender, phone, doctor, testsList, discount } = req.body;
     const tenant = await resolveActiveLabTenant(req);
     const branchId = tenant.branches[0]!.id;
+    const role = req.user!.role;
+
+    if (!['LAB_ADMIN', 'SUPER_ADMIN', 'RECEPTIONIST', 'PHLEBOTOMIST'].includes(role)) {
+      const techAllowed = role === 'TECHNICIAN' && tenant.allowTechPatientRegistration;
+      if (!tenant.allInOneLabMode && !techAllowed) {
+        return res.status(403).json({
+          success: false,
+          error: `Patient registration by '${role}' is disabled for ${tenant.labName}. Super Admin or Lab Owner can enable this under Lab Permissions.`
+        });
+      }
+    }
 
     // 1. Input Sanitization & Strict Validation
     const cleanName = sanitizeString(fullName, 100);
@@ -464,7 +475,7 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
 
     const subtotal = canonicalTests.reduce((sum, t) => sum + t.price, 0);
     const requestedDiscount = sanitizeNumber(discount, 0, subtotal, 0);
-    const isAdmin = req.user!.role === 'LAB_ADMIN' || req.user!.role === 'SUPER_ADMIN';
+    const isAdmin = req.user!.role === 'LAB_ADMIN' || req.user!.role === 'SUPER_ADMIN' || tenant.allInOneLabMode;
     const maxAllowedDiscount = isAdmin ? subtotal : Math.round(subtotal * 0.25);
     const cleanDiscount = Math.min(requestedDiscount, maxAllowedDiscount);
     const serverTotalAmount = Math.max(0, subtotal - cleanDiscount);
@@ -559,6 +570,17 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
     const testsStr = canonicalTests.map((t) => t.name).join(', ');
     await orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests, tenant.id);
 
+    await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'STATUS_CHANGED',
+      details: `Registered Patient ${cleanName} (${orderNumber}) • ${canonicalTests.length} tests • Bill ₹${order.totalAmount}`,
+      ipAddress: getClientIp(req)
+    });
+
     res.status(201).json({
       success: true,
       id: order.orderNumber,
@@ -587,11 +609,19 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
 // -------------------------------------------------------------
 // 6. RECORD RESULTS (Tenant-Scoped + Locked Report Guard)
 // -------------------------------------------------------------
-app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireActiveSubscription, requireRole(['TECHNICIAN', 'PATHOLOGIST', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireActiveSubscription, requireRole(['TECHNICIAN', 'PATHOLOGIST', 'LAB_ADMIN', 'RECEPTIONIST', 'PHLEBOTOMIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const orderNumber = sanitizeString(req.params.orderNumber, 50);
     const { results, notes } = req.body;
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
+
+    if (!['TECHNICIAN', 'PATHOLOGIST', 'LAB_ADMIN', 'SUPER_ADMIN'].includes(role) && !tenant.allInOneLabMode) {
+      return res.status(403).json({
+        success: false,
+        error: `Entering test results is disabled for '${role}'. Enable All-in-One Lab Mode in Lab Permissions if needed.`
+      });
+    }
 
     const order = await prisma.testOrder.findFirst({
       where: { orderNumber, tenantId: tenant.id },
@@ -602,7 +632,7 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireActiveSubs
       return res.status(404).json({ success: false, error: 'Order not found in this laboratory' });
     }
 
-    if (order.report?.status === 'APPROVED' && req.user!.role === 'TECHNICIAN' && !tenant.allowTechReportApproval) {
+    if (order.report?.status === 'APPROVED' && role === 'TECHNICIAN' && !tenant.allowTechReportApproval && !tenant.allInOneLabMode) {
       return res.status(409).json({
         success: false,
         error: 'Report is already APPROVED and signed by Pathologist. Technicians cannot modify locked reports.'
@@ -637,6 +667,17 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireActiveSubs
 
     await orderMetaService.saveResults(orderNumber, cleanResults, cleanNotes, tenant.id);
 
+    await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'STATUS_CHANGED',
+      details: `Entered ${cleanResults.length} test observations for ${orderNumber}`,
+      ipAddress: getClientIp(req)
+    });
+
     res.json({
       success: true,
       message: 'Technician results and observations permanently recorded in database!',
@@ -652,12 +693,20 @@ app.put('/api/orders/:orderNumber/results', requireActiveAuth, requireActiveSubs
 // -------------------------------------------------------------
 // 7. APPROVE REPORT (Tenant-Scoped Pathologist / Owner / Optional Tech Sign-Off)
 // -------------------------------------------------------------
-app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireActiveSubscription, requireRole(['PATHOLOGIST', 'LAB_ADMIN', 'TECHNICIAN']), async (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireActiveSubscription, requireRole(['PATHOLOGIST', 'LAB_ADMIN', 'TECHNICIAN', 'RECEPTIONIST', 'PHLEBOTOMIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const orderNumber = sanitizeString(req.params.orderNumber, 50);
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
 
-    if (req.user!.role === 'TECHNICIAN' && !tenant.allowTechReportApproval) {
+    const canApprove =
+      role === 'PATHOLOGIST' ||
+      role === 'LAB_ADMIN' ||
+      role === 'SUPER_ADMIN' ||
+      tenant.allInOneLabMode ||
+      (role === 'TECHNICIAN' && tenant.allowTechReportApproval);
+
+    if (!canApprove) {
       return res.status(403).json({
         success: false,
         error: 'Access forbidden. Technician report sign-off is disabled for this Laboratory; Pathologist or Lab Owner signature required.'
@@ -696,6 +745,17 @@ app.put('/api/orders/:orderNumber/approve', requireActiveAuth, requireActiveSubs
     });
 
     await orderMetaService.saveApprovalMeta(orderNumber, req.user!.name, tenant.id);
+
+    await employeeMetaService.recordAudit({
+      tenantId: tenant.id,
+      userId: req.user!.id,
+      employeeName: req.user!.name,
+      email: req.user!.email,
+      role: req.user!.role,
+      action: 'STATUS_CHANGED',
+      details: `Approved & Signed diagnostic report ${orderNumber}`,
+      ipAddress: getClientIp(req)
+    });
 
     res.json({
       success: true,
@@ -826,10 +886,21 @@ app.get('/api/doctors', requireActiveAuth, async (req: AuthenticatedRequest, res
   }
 });
 
-app.post('/api/doctors', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'RECEPTIONIST']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/doctors', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'RECEPTIONIST', 'TECHNICIAN', 'PHLEBOTOMIST', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { fullName, degree, hospital, phone, commissionPct } = req.body;
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
+
+    if (!['LAB_ADMIN', 'SUPER_ADMIN', 'RECEPTIONIST'].includes(role)) {
+      const techDocAllowed = role === 'TECHNICIAN' && tenant.allowTechPatientRegistration;
+      if (!tenant.allInOneLabMode && !techDocAllowed) {
+        return res.status(403).json({
+          success: false,
+          error: `Adding referring doctors is restricted for '${role}' in this Laboratory.`
+        });
+      }
+    }
 
     const cleanName = sanitizeString(fullName, 100);
     if (!cleanName) {
@@ -961,10 +1032,18 @@ app.get('/api/inventory', requireActiveAuth, async (req: AuthenticatedRequest, r
   }
 });
 
-app.post('/api/inventory/refill', requireActiveAuth, requireActiveSubscription, requireRole(['TECHNICIAN', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/inventory/refill', requireActiveAuth, requireActiveSubscription, requireRole(['TECHNICIAN', 'LAB_ADMIN', 'RECEPTIONIST', 'PHLEBOTOMIST', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { itemId, quantity } = req.body;
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
+
+    if (!['TECHNICIAN', 'LAB_ADMIN', 'SUPER_ADMIN'].includes(role) && !tenant.allInOneLabMode) {
+      return res.status(403).json({
+        success: false,
+        error: `Inventory refill is restricted for '${role}'.`
+      });
+    }
     const cleanItemId = sanitizeString(itemId, 80);
     const qty = Math.floor(sanitizeNumber(quantity, 1, 10000, 50));
 
@@ -1607,7 +1686,10 @@ app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADM
       address,
       logoUrl,
       enableDoctorCommission,
-      allowTechReportApproval
+      allowTechReportApproval,
+      allowTechPatientRegistration,
+      allowTechCatalogEdit,
+      allInOneLabMode
     } = req.body;
     const tenant = await resolveActiveLabTenant(req);
 
@@ -1637,7 +1719,10 @@ app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADM
         address: cleanAddress,
         ...(logoUrl !== undefined ? { logoUrl: logoUrl ? String(logoUrl).trim() : null } : {}),
         ...(typeof enableDoctorCommission === 'boolean' ? { enableDoctorCommission } : {}),
-        ...(typeof allowTechReportApproval === 'boolean' ? { allowTechReportApproval } : {})
+        ...(typeof allowTechReportApproval === 'boolean' ? { allowTechReportApproval } : {}),
+        ...(typeof allowTechPatientRegistration === 'boolean' ? { allowTechPatientRegistration } : {}),
+        ...(typeof allowTechCatalogEdit === 'boolean' ? { allowTechCatalogEdit } : {}),
+        ...(typeof allInOneLabMode === 'boolean' ? { allInOneLabMode } : {})
       },
       include: { branches: true }
     });
@@ -1649,7 +1734,7 @@ app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADM
       email: req.user!.email,
       role: req.user!.role,
       action: 'PROFILE_UPDATED',
-      details: `Updated Lab Settings (${updated.labName} | DocComm: ${updated.enableDoctorCommission ? 'ON' : 'OFF'} | TechApprove: ${updated.allowTechReportApproval ? 'ON' : 'OFF'})`,
+      details: `Updated Lab Settings (${updated.labName} | DocComm: ${updated.enableDoctorCommission ? 'ON' : 'OFF'} | TechReg: ${updated.allowTechPatientRegistration ? 'ON' : 'OFF'} | TechApprove: ${updated.allowTechReportApproval ? 'ON' : 'OFF'} | AllInOne: ${updated.allInOneLabMode ? 'ON' : 'OFF'})`,
       ipAddress: getClientIp(req)
     });
 
@@ -1690,7 +1775,7 @@ app.get('/api/tests', requireActiveAuth, async (req: AuthenticatedRequest, res: 
   }
 });
 
-app.post('/api/tests/upload-pdf', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/tests/upload-pdf', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN', 'TECHNICIAN', 'RECEPTIONIST', 'PHLEBOTOMIST', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { filename, pdfBase64 } = req.body || {};
     if (!pdfBase64 || typeof pdfBase64 !== 'string') {
@@ -1698,6 +1783,13 @@ app.post('/api/tests/upload-pdf', requireActiveAuth, requireActiveSubscription, 
     }
 
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
+    if (!['LAB_ADMIN', 'SUPER_ADMIN'].includes(role) && !tenant.allInOneLabMode && !(role === 'TECHNICIAN' && tenant.allowTechCatalogEdit)) {
+      return res.status(403).json({
+        success: false,
+        error: `Uploading Test Catalog PDF for '${role}' is disabled in Lab Permissions.`
+      });
+    }
     const cleanFilename = sanitizeString(filename || 'uploaded-tests.pdf', 120) || 'uploaded-tests.pdf';
     const base64Payload = pdfBase64.includes('base64,')
       ? pdfBase64.split('base64,').pop() || ''
@@ -1735,7 +1827,7 @@ app.post('/api/tests/upload-pdf', requireActiveAuth, requireActiveSubscription, 
   }
 });
 
-app.post('/api/tests', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/tests', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN', 'TECHNICIAN', 'RECEPTIONIST', 'PHLEBOTOMIST', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { code, name, category, subCategory, aliases, price, vial, tat } = req.body || {};
     const cleanCode = sanitizeString(code, 30).toUpperCase();
@@ -1745,6 +1837,13 @@ app.post('/api/tests', requireActiveAuth, requireActiveSubscription, requireRole
     }
 
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
+    if (!['LAB_ADMIN', 'SUPER_ADMIN'].includes(role) && !tenant.allInOneLabMode && !(role === 'TECHNICIAN' && tenant.allowTechCatalogEdit)) {
+      return res.status(403).json({
+        success: false,
+        error: `Adding tests for '${role}' is disabled in Lab Permissions.`
+      });
+    }
     const cleanPrice = price !== undefined && price !== '' ? sanitizeNumber(price, 10, 100000, 250) : undefined;
     const saved = await catalogService.upsertCustomTest(
       {
@@ -1767,11 +1866,18 @@ app.post('/api/tests', requireActiveAuth, requireActiveSubscription, requireRole
   }
 });
 
-app.put('/api/tests/:id', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.put('/api/tests/:id', requireActiveAuth, requireActiveSubscription, requireRole(['LAB_ADMIN', 'SUPER_ADMIN', 'TECHNICIAN', 'RECEPTIONIST', 'PHLEBOTOMIST', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 80);
     const { name, category, subCategory, aliases, price, vial } = req.body || {};
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
+    if (!['LAB_ADMIN', 'SUPER_ADMIN'].includes(role) && !tenant.allInOneLabMode && !(role === 'TECHNICIAN' && tenant.allowTechCatalogEdit)) {
+      return res.status(403).json({
+        success: false,
+        error: `Editing tests for '${role}' is disabled in Lab Permissions.`
+      });
+    }
     const updated = await catalogService.updateTestById(id, tenant.id, {
       name: name ? sanitizeString(name, 140) : undefined,
       category: category ? sanitizeString(category, 80) : undefined,
@@ -2058,6 +2164,9 @@ app.post('/api/super-admin/labs', requireActiveAuth, requireRole(['SUPER_ADMIN']
       ownerPassword,
       enableDoctorCommission,
       allowTechReportApproval,
+      allowTechPatientRegistration,
+      allowTechCatalogEdit,
+      allInOneLabMode,
       initialPlan,
       openingWalletBalance,
       testCatalogMode,
@@ -2087,6 +2196,9 @@ app.post('/api/super-admin/labs', requireActiveAuth, requireRole(['SUPER_ADMIN']
       ownerPassword: String(ownerPassword || ''),
       enableDoctorCommission: enableDoctorCommission !== false,
       allowTechReportApproval: Boolean(allowTechReportApproval),
+      allowTechPatientRegistration: allowTechPatientRegistration !== false,
+      allowTechCatalogEdit: Boolean(allowTechCatalogEdit),
+      allInOneLabMode: Boolean(allInOneLabMode),
       initialPlan: (['TRIAL', '3_MONTH', '6_MONTH', '12_MONTH'].includes(initialPlan) ? initialPlan : 'TRIAL') as any,
       openingWalletBalance: sanitizeNumber(openingWalletBalance, 0, 500000, 0),
       testCatalogMode: (['ALL', 'CATEGORIES', 'CUSTOM_PDF', 'EMPTY'].includes(testCatalogMode) ? testCatalogMode : 'ALL') as any,
@@ -2121,7 +2233,17 @@ app.post('/api/super-admin/labs', requireActiveAuth, requireRole(['SUPER_ADMIN']
 app.put('/api/super-admin/labs/:id', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = sanitizeString(req.params.id, 100);
-    const { isActive, enableDoctorCommission, allowTechReportApproval, grantPlanCode, labName, logoUrl } = req.body || {};
+    const {
+      isActive,
+      enableDoctorCommission,
+      allowTechReportApproval,
+      allowTechPatientRegistration,
+      allowTechCatalogEdit,
+      allInOneLabMode,
+      grantPlanCode,
+      labName,
+      logoUrl
+    } = req.body || {};
 
     const existing = await prisma.tenant.findFirst({ where: { id, isPlatformTenant: false } });
     if (!existing) {
@@ -2139,6 +2261,16 @@ app.put('/api/super-admin/labs/:id', requireActiveAuth, requireRole(['SUPER_ADMI
     }
     if (typeof enableDoctorCommission === 'boolean') updateData.enableDoctorCommission = enableDoctorCommission;
     if (typeof allowTechReportApproval === 'boolean') updateData.allowTechReportApproval = allowTechReportApproval;
+    if (typeof allowTechPatientRegistration === 'boolean') updateData.allowTechPatientRegistration = allowTechPatientRegistration;
+    if (typeof allowTechCatalogEdit === 'boolean') updateData.allowTechCatalogEdit = allowTechCatalogEdit;
+    if (typeof allInOneLabMode === 'boolean') {
+      updateData.allInOneLabMode = allInOneLabMode;
+      if (allInOneLabMode) {
+        updateData.allowTechPatientRegistration = true;
+        updateData.allowTechReportApproval = true;
+        updateData.allowTechCatalogEdit = true;
+      }
+    }
     if (labName && typeof labName === 'string' && labName.trim().length >= 3) {
       updateData.labName = sanitizeString(labName, 140);
     }
@@ -2411,7 +2543,7 @@ app.post('/api/ai/clinical-summary', requireActiveAuth, async (req: Authenticate
 // -------------------------------------------------------------
 // 13. WHATSAPP & SMS REPORT NOTIFICATION DISPATCHER
 // -------------------------------------------------------------
-app.post('/api/notifications/send-report', requireActiveAuth, requireRole(['RECEPTIONIST', 'PATHOLOGIST', 'LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/notifications/send-report', requireActiveAuth, requireRole(['RECEPTIONIST', 'PATHOLOGIST', 'LAB_ADMIN', 'TECHNICIAN', 'PHLEBOTOMIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { orderId, patientName, phone, downloadUrl } = req.body;
 
@@ -2420,6 +2552,18 @@ app.post('/api/notifications/send-report', requireActiveAuth, requireRole(['RECE
     const cleanPhone = sanitizeString(phone, 20);
 
     const tenant = await resolveActiveLabTenant(req);
+    const role = req.user!.role;
+    if (
+      !['RECEPTIONIST', 'PATHOLOGIST', 'LAB_ADMIN', 'SUPER_ADMIN'].includes(role) &&
+      !tenant.allInOneLabMode &&
+      !tenant.allowTechReportApproval &&
+      !tenant.allowTechPatientRegistration
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: `Dispatching WhatsApp/SMS reports for '${role}' is disabled in Lab Permissions.`
+      });
+    }
     const reportUrl = downloadUrl || `https://plms-saas.app/reports/${tenant.labCode}/${cleanOrderId}`;
     const messageTemplate = `Dear ${cleanPatient}, your verified medical diagnostic test report (${cleanOrderId}) is now READY. View/Download authentic PDF: ${reportUrl} - ${tenant.labName}.`;
 

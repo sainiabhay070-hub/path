@@ -30,10 +30,13 @@ model Tenant {
   address                 String?
   logoUrl                 String?
   isPlatformTenant        Boolean  @default(false)
-  isActive                Boolean  @default(true)
-  enableDoctorCommission  Boolean  @default(true)
-  allowTechReportApproval Boolean  @default(false)
-  subscriptionPlan        String   @default("TRIAL")
+  isActive                      Boolean  @default(true)
+  enableDoctorCommission        Boolean  @default(true)
+  allowTechReportApproval       Boolean  @default(false)
+  allowTechPatientRegistration  Boolean  @default(true)
+  allowTechCatalogEdit          Boolean  @default(false)
+  allInOneLabMode               Boolean  @default(false)
+  subscriptionPlan              String   @default("TRIAL")
   subscriptionStatus      String   @default("ACTIVE")
   planStartedAt           DateTime @default(now())
   planExpiresAt           DateTime?

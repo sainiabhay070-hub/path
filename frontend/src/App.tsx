@@ -98,6 +98,9 @@ export default function App() {
     logoUrl: '' as string,
     enableDoctorCommission: true,
     allowTechReportApproval: false,
+    allowTechPatientRegistration: true,
+    allowTechCatalogEdit: false,
+    allInOneLabMode: false,
     subscriptionPlan: 'TRIAL',
     subscriptionStatus: 'ACTIVE',
     daysRemaining: 365,
@@ -120,6 +123,9 @@ export default function App() {
       logoUrl: t.logoUrl || '',
       enableDoctorCommission: t.enableDoctorCommission !== false,
       allowTechReportApproval: Boolean(t.allowTechReportApproval),
+      allowTechPatientRegistration: t.allowTechPatientRegistration !== false,
+      allowTechCatalogEdit: Boolean(t.allowTechCatalogEdit),
+      allInOneLabMode: Boolean(t.allInOneLabMode),
       subscriptionPlan: t.subscriptionPlan || 'TRIAL',
       subscriptionStatus: t.subscriptionStatus || 'ACTIVE',
       daysRemaining: typeof t.daysRemaining === 'number' ? t.daysRemaining : 365,
@@ -133,14 +139,56 @@ export default function App() {
   const effectiveAllowedTabs = useMemo(() => {
     if (!currentUser) return [];
     let tabs = [...(currentUser.allowedTabs || [])];
+
+    if (currentUser.role !== 'SUPER_ADMIN' && currentUser.role !== 'LAB_ADMIN') {
+      if (labSettings.allInOneLabMode) {
+        tabs = [
+          'dashboard',
+          'patients',
+          'samples',
+          'technician',
+          'pathologist',
+          'catalog',
+          'inventory',
+          'doctors',
+          'billing',
+          'ai-assistant'
+        ];
+      } else if (currentUser.role === 'TECHNICIAN') {
+        if (labSettings.allowTechPatientRegistration) {
+          if (!tabs.includes('patients')) tabs.push('patients');
+          if (!tabs.includes('billing')) tabs.push('billing');
+        }
+        if (labSettings.allowTechReportApproval && !tabs.includes('pathologist')) {
+          tabs.push('pathologist');
+        }
+        if (labSettings.allowTechCatalogEdit && !tabs.includes('catalog')) {
+          tabs.push('catalog');
+        }
+      }
+    }
+
     if (!labSettings.enableDoctorCommission) {
       tabs = tabs.filter((id) => id !== 'doctors');
     }
-    if (currentUser.role === 'TECHNICIAN' && labSettings.allowTechReportApproval && !tabs.includes('pathologist')) {
-      tabs.push('pathologist');
-    }
     return tabs;
-  }, [currentUser, labSettings.enableDoctorCommission, labSettings.allowTechReportApproval]);
+  }, [
+    currentUser,
+    labSettings.enableDoctorCommission,
+    labSettings.allowTechReportApproval,
+    labSettings.allowTechPatientRegistration,
+    labSettings.allowTechCatalogEdit,
+    labSettings.allInOneLabMode
+  ]);
+
+  const canAddPatient = useMemo(() => {
+    if (!currentUser) return false;
+    return (
+      ['LAB_ADMIN', 'SUPER_ADMIN', 'RECEPTIONIST', 'PHLEBOTOMIST'].includes(currentUser.role) ||
+      labSettings.allInOneLabMode ||
+      (currentUser.role === 'TECHNICIAN' && labSettings.allowTechPatientRegistration)
+    );
+  }, [currentUser, labSettings.allInOneLabMode, labSettings.allowTechPatientRegistration]);
 
   const displayedOrders = useMemo(() => {
     if (!searchQuery.trim()) return orders;
@@ -685,13 +733,15 @@ export default function App() {
                           <span>Reset Test Data</span>
                         </button>
                       )}
-                      <button 
-                        onClick={() => setIsModalOpen(true)}
-                        className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-xs sm:text-sm font-bold hover:bg-blue-700 shadow-md shadow-blue-500/20 transition cursor-pointer"
-                      >
-                        <PlusCircle className="h-4 w-4" />
-                        <span>+ New Patient &amp; Bill</span>
-                      </button>
+                      {canAddPatient && (
+                        <button 
+                          onClick={() => setIsModalOpen(true)}
+                          className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-xs sm:text-sm font-bold hover:bg-blue-700 shadow-md shadow-blue-500/20 transition cursor-pointer"
+                        >
+                          <PlusCircle className="h-4 w-4" />
+                          <span>+ New Patient &amp; Bill</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -699,13 +749,20 @@ export default function App() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                     <button
                       type="button"
-                      onClick={() => setIsModalOpen(true)}
-                      className="bg-white p-4 rounded-xl border-2 border-blue-100 hover:border-blue-400 shadow-sm flex items-center justify-between text-left transition cursor-pointer group"
+                      disabled={!canAddPatient}
+                      onClick={() => canAddPatient && setIsModalOpen(true)}
+                      className={`bg-white p-4 rounded-xl border-2 shadow-sm flex items-center justify-between text-left transition group ${
+                        canAddPatient
+                          ? 'border-blue-100 hover:border-blue-400 cursor-pointer'
+                          : 'border-slate-200 opacity-60 cursor-not-allowed'
+                      }`}
                     >
                       <div>
                         <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600">Step 1 • Reception</span>
                         <h4 className="text-sm font-bold text-slate-900 mt-0.5">Register &amp; Bill</h4>
-                        <p className="text-[11px] text-slate-500 mt-0.5">{orders.length} patients today</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {canAddPatient ? `${orders.length} patients today` : 'Reception / Admin only'}
+                        </p>
                       </div>
                       <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition shrink-0">
                         <PlusCircle className="h-5 w-5" />
@@ -795,7 +852,12 @@ export default function App() {
                             {displayedOrders.map((row) => {
                               const isApproved = row.status === 'APPROVED' || row.status === 'COMPLETED';
                               const isReadyForDoc = row.status === 'IN_LAB' || row.status === 'PENDING_APPROVAL';
-                              const canSign = currentUser.role === 'PATHOLOGIST' || currentUser.role === 'LAB_ADMIN' || currentUser.role === 'SUPER_ADMIN';
+                              const canSign =
+                                currentUser.role === 'PATHOLOGIST' ||
+                                currentUser.role === 'LAB_ADMIN' ||
+                                currentUser.role === 'SUPER_ADMIN' ||
+                                labSettings.allInOneLabMode ||
+                                (currentUser.role === 'TECHNICIAN' && labSettings.allowTechReportApproval);
 
                               return (
                               <tr key={row.id} className="hover:bg-slate-50/70 transition">
@@ -1204,7 +1266,7 @@ export default function App() {
               )}
 
               {/* TAB 5.8: MASTER TEST CATALOG & ADMIN PDF IMPORTER */}
-              {activeTab === 'catalog' && (currentUser.role === 'LAB_ADMIN' || currentUser.role === 'SUPER_ADMIN') && (
+              {activeTab === 'catalog' && effectiveAllowedTabs.includes('catalog') && (
                 <TestCatalogManager />
               )}
 
@@ -1429,19 +1491,49 @@ export default function App() {
 
                       {/* INDEPENDENT LAB & ROLE PERMISSION CONTROLS (LAB OWNER ACCESS) */}
                       <div className="pt-2 space-y-2.5 border-t">
-                        <label className="flex items-start space-x-3 p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl cursor-pointer">
+                        <label className="flex items-start space-x-3 p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={!settingsForm.enableDoctorCommission}
-                            onChange={(e) => setSettingsForm({ ...settingsForm, enableDoctorCommission: !e.target.checked })}
-                            className="mt-0.5 h-4 w-4 rounded accent-amber-600"
+                            checked={settingsForm.allInOneLabMode}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSettingsForm({
+                                ...settingsForm,
+                                allInOneLabMode: checked,
+                                ...(checked
+                                  ? {
+                                      allowTechPatientRegistration: true,
+                                      allowTechReportApproval: true,
+                                      allowTechCatalogEdit: true
+                                    }
+                                  : {})
+                              });
+                            }}
+                            className="mt-0.5 h-4 w-4 rounded accent-emerald-600"
                           />
                           <div>
                             <p className="text-xs font-bold text-slate-800">
-                              Independent Lab Mode (Disable Doctor Commissions)
+                              All-in-One Small Lab / DMLT Mode (Zero Permission Popups)
                             </p>
                             <p className="text-[11px] text-slate-600">
-                              Turn ON if your Lab runs independently and does NOT give referral commission to doctors. Hides Doctor Commission tab and payout percentages across billing.
+                              Recommended for single-operator labs where one person handles Patient Registration, Test Values, Sign-Off &amp; PDF, and Catalog without role restrictions. All actions still sync to Lab Admin Audit Trail.
+                            </p>
+                          </div>
+                        </label>
+
+                        <label className="flex items-start space-x-3 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={settingsForm.allowTechPatientRegistration}
+                            onChange={(e) => setSettingsForm({ ...settingsForm, allowTechPatientRegistration: e.target.checked })}
+                            className="mt-0.5 h-4 w-4 rounded accent-blue-600"
+                          />
+                          <div>
+                            <p className="text-xs font-bold text-slate-800">
+                              Allow Lab Technician to Add Patients, Orders &amp; Bills
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Enables Technician to register patients directly without needing Receptionist approval; patient bills sync to Lab Admin immediately.
                             </p>
                           </div>
                         </label>
@@ -1459,6 +1551,40 @@ export default function App() {
                             </p>
                             <p className="text-[11px] text-slate-600">
                               Helpful for smaller/independent labs where the Technician or Lab Owner signs off reports without a separate MD Pathologist login.
+                            </p>
+                          </div>
+                        </label>
+
+                        <label className="flex items-start space-x-3 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={settingsForm.allowTechCatalogEdit}
+                            onChange={(e) => setSettingsForm({ ...settingsForm, allowTechCatalogEdit: e.target.checked })}
+                            className="mt-0.5 h-4 w-4 rounded accent-purple-600"
+                          />
+                          <div>
+                            <p className="text-xs font-bold text-slate-800">
+                              Allow Technical Staff to Manage Test Catalog &amp; Upload PDF
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Gives Technician access to update diagnostic test prices, short-codes, and upload test rate list PDFs.
+                            </p>
+                          </div>
+                        </label>
+
+                        <label className="flex items-start space-x-3 p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={!settingsForm.enableDoctorCommission}
+                            onChange={(e) => setSettingsForm({ ...settingsForm, enableDoctorCommission: !e.target.checked })}
+                            className="mt-0.5 h-4 w-4 rounded accent-amber-600"
+                          />
+                          <div>
+                            <p className="text-xs font-bold text-slate-800">
+                              Independent Lab Mode (Disable Doctor Commissions)
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Turn ON if your Lab runs independently and does NOT give referral commission to doctors. Hides Doctor Commission tab and payout percentages across billing.
                             </p>
                           </div>
                         </label>

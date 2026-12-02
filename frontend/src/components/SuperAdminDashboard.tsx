@@ -80,6 +80,9 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
   const [ownerPassword, setOwnerPassword] = useState('');
   const [enableDoctorCommission, setEnableDoctorCommission] = useState(true);
   const [allowTechReportApproval, setAllowTechReportApproval] = useState(false);
+  const [allowTechPatientRegistration, setAllowTechPatientRegistration] = useState(true);
+  const [allowTechCatalogEdit, setAllowTechCatalogEdit] = useState(false);
+  const [allInOneLabMode, setAllInOneLabMode] = useState(false);
   const [initialPlan, setInitialPlan] = useState<'TRIAL' | '3_MONTH' | '6_MONTH' | '12_MONTH'>('TRIAL');
   const [openingWalletBalance, setOpeningWalletBalance] = useState('0');
   const [testCatalogMode, setTestCatalogMode] = useState<'ALL' | 'CATEGORIES' | 'CUSTOM_PDF' | 'EMPTY'>('ALL');
@@ -205,6 +208,9 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
         ownerPassword,
         enableDoctorCommission,
         allowTechReportApproval,
+        allowTechPatientRegistration,
+        allowTechCatalogEdit,
+        allInOneLabMode,
         initialPlan,
         openingWalletBalance: Number(openingWalletBalance) || 0,
         testCatalogMode,
@@ -233,7 +239,16 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
     }
   };
 
-  const handleToggleLabField = async (lab: any, field: 'isActive' | 'enableDoctorCommission' | 'allowTechReportApproval') => {
+  const handleToggleLabField = async (
+    lab: any,
+    field:
+      | 'isActive'
+      | 'enableDoctorCommission'
+      | 'allowTechReportApproval'
+      | 'allowTechPatientRegistration'
+      | 'allowTechCatalogEdit'
+      | 'allInOneLabMode'
+  ) => {
     try {
       const res = await axios.put(`${API_BASE_URL}/api/super-admin/labs/${lab.id}`, {
         [field]: !lab[field]
@@ -892,18 +907,35 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                   <div className="flex flex-wrap items-center gap-2 pt-0.5 min-w-0 w-full">
                     <button
                       type="button"
-                      onClick={() => handleToggleLabField(lab, 'enableDoctorCommission')}
+                      onClick={() => handleToggleLabField(lab, 'allInOneLabMode')}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
-                        lab.enableDoctorCommission
-                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                        lab.allInOneLabMode
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      <Stethoscope className="h-3 w-3 shrink-0" />
+                      <ShieldCheck className="h-3 w-3 shrink-0" />
                       <span className="truncate">
-                        {lab.enableDoctorCommission
-                          ? 'Mode: Doctor Commission ON'
-                          : 'Mode: Independent Lab (No Dr. Commission)'}
+                        {lab.allInOneLabMode
+                          ? 'All-in-One Small Lab Mode: ON'
+                          : 'Role-Strict Lab Mode'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLabField(lab, 'allowTechPatientRegistration')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
+                        lab.allowTechPatientRegistration !== false
+                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                          : 'bg-slate-50 text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      <Users className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {lab.allowTechPatientRegistration !== false
+                          ? 'Tech Add Patient: ON'
+                          : 'Tech Add Patient: OFF'}
                       </span>
                     </button>
 
@@ -921,6 +953,40 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                         {lab.allowTechReportApproval
                           ? 'Sign-Off: Owner / Tech Enabled'
                           : 'Sign-Off: Pathologist / Owner Only'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLabField(lab, 'allowTechCatalogEdit')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
+                        lab.allowTechCatalogEdit
+                          ? 'bg-purple-50 text-purple-700 border-purple-200'
+                          : 'bg-slate-50 text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      <FileUp className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {lab.allowTechCatalogEdit
+                          ? 'Tech Edit Tests/PDF: ON'
+                          : 'Tech Edit Tests/PDF: OFF'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLabField(lab, 'enableDoctorCommission')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center space-x-1.5 cursor-pointer transition max-w-full ${
+                        lab.enableDoctorCommission
+                          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
+                      <Stethoscope className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {lab.enableDoctorCommission
+                          ? 'Mode: Doctor Commission ON'
+                          : 'Mode: Independent Lab (No Dr. Commission)'}
                       </span>
                     </button>
                   </div>
@@ -1133,32 +1199,123 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1">
-                <label className="flex items-center space-x-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={!enableDoctorCommission}
-                    onChange={(e) => setEnableDoctorCommission(!e.target.checked)}
-                    className="h-4 w-4 rounded accent-amber-600"
-                  />
+              {/* 5. Staff Workflow & Role Permissions Mode */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="font-bold text-slate-800">Independent Lab Mode (No Doctor Commission)</p>
-                    <p className="text-[11px] text-slate-500">Some labs work independently and do not give referral commission to doctors.</p>
+                    <p className="font-bold text-slate-800">5. Lab Staff Workflow &amp; Permissions Setup</p>
+                    <p className="text-[11px] text-slate-500">Choose Single-Operator / DMLT full access or Role-Separated Hospital permissions</p>
                   </div>
-                </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllInOneLabMode(true);
+                        setAllowTechPatientRegistration(true);
+                        setAllowTechReportApproval(true);
+                        setAllowTechCatalogEdit(true);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                        allInOneLabMode
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      🏥 All-in-One Small Lab / DMLT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllInOneLabMode(false);
+                        setAllowTechPatientRegistration(true);
+                        setAllowTechReportApproval(false);
+                        setAllowTechCatalogEdit(false);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                        !allInOneLabMode
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      🏢 Role-Separated / Custom
+                    </button>
+                  </div>
+                </div>
 
-                <label className="flex items-center space-x-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={allowTechReportApproval}
-                    onChange={(e) => setAllowTechReportApproval(e.target.checked)}
-                    className="h-4 w-4 rounded accent-blue-600"
-                  />
-                  <div>
-                    <p className="font-bold text-slate-800">Allow Technical Staff to Sign-Off &amp; Print Reports</p>
-                    <p className="text-[11px] text-slate-500">Recommended for small/independent labs without a separate MD Pathologist.</p>
-                  </div>
-                </label>
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center space-x-2.5 p-2.5 bg-white border border-emerald-200 rounded-xl cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allInOneLabMode}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setAllInOneLabMode(checked);
+                        if (checked) {
+                          setAllowTechPatientRegistration(true);
+                          setAllowTechReportApproval(true);
+                          setAllowTechCatalogEdit(true);
+                        }
+                      }}
+                      className="h-4 w-4 rounded accent-emerald-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-800">All-in-One Lab Workflow (Zero Permission Popups)</p>
+                      <p className="text-[11px] text-slate-500">Ek hi DMLT / Staff sab kaam (Patient Add, Billing, Readings, PDF Sign &amp; Test PDF) kar sake; saara data Lab Admin ke paas sync rahega.</p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-center space-x-2.5 p-2.5 bg-white border border-slate-200 rounded-xl cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowTechPatientRegistration}
+                      onChange={(e) => setAllowTechPatientRegistration(e.target.checked)}
+                      className="h-4 w-4 rounded accent-blue-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-800">Allow Technician to Add Patients, Orders &amp; Bills</p>
+                      <p className="text-[11px] text-slate-500">Technician bina Receptionist permission ke naya patient register &amp; bill bana sake.</p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-center space-x-2.5 p-2.5 bg-white border border-slate-200 rounded-xl cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowTechReportApproval}
+                      onChange={(e) => setAllowTechReportApproval(e.target.checked)}
+                      className="h-4 w-4 rounded accent-blue-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-800">Allow Technical Staff to Sign-Off &amp; Print Reports</p>
+                      <p className="text-[11px] text-slate-500">Recommended for small/independent labs without a separate MD Pathologist.</p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-center space-x-2.5 p-2.5 bg-white border border-slate-200 rounded-xl cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowTechCatalogEdit}
+                      onChange={(e) => setAllowTechCatalogEdit(e.target.checked)}
+                      className="h-4 w-4 rounded accent-purple-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-800">Allow Technical Staff to Edit Tests &amp; Upload PDF</p>
+                      <p className="text-[11px] text-slate-500">Technician test price list, short-codes, aur Rate PDF manage kar sake.</p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-center space-x-2.5 p-2.5 bg-white border border-slate-200 rounded-xl cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!enableDoctorCommission}
+                      onChange={(e) => setEnableDoctorCommission(!e.target.checked)}
+                      className="h-4 w-4 rounded accent-amber-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-800">Independent Lab Mode (No Doctor Commission)</p>
+                      <p className="text-[11px] text-slate-500">Some labs work independently and do not give referral commission to doctors.</p>
+                    </div>
+                  </label>
+                </div>
               </div>
               </div>
 

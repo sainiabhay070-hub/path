@@ -147,6 +147,9 @@ export function formatTenantSummary(tenant: any) {
     isActive: Boolean(tenant.isActive),
     enableDoctorCommission: tenant.enableDoctorCommission !== false,
     allowTechReportApproval: Boolean(tenant.allowTechReportApproval),
+    allowTechPatientRegistration: tenant.allowTechPatientRegistration !== false,
+    allowTechCatalogEdit: Boolean(tenant.allowTechCatalogEdit),
+    allInOneLabMode: Boolean(tenant.allInOneLabMode),
     subscriptionPlan: planKey,
     planName: planMeta.name,
     planPrice: planMeta.price,
@@ -429,6 +432,9 @@ class SaasService {
     ownerPassword: string;
     enableDoctorCommission: boolean;
     allowTechReportApproval: boolean;
+    allowTechPatientRegistration?: boolean;
+    allowTechCatalogEdit?: boolean;
+    allInOneLabMode?: boolean;
     initialPlan: 'TRIAL' | '3_MONTH' | '6_MONTH' | '12_MONTH';
     openingWalletBalance?: number;
     testCatalogMode: 'ALL' | 'CATEGORIES' | 'CUSTOM_PDF' | 'EMPTY';
@@ -484,7 +490,10 @@ class SaasService {
         isPlatformTenant: false,
         isActive: true,
         enableDoctorCommission: Boolean(input.enableDoctorCommission),
-        allowTechReportApproval: Boolean(input.allowTechReportApproval),
+        allowTechReportApproval: Boolean(input.allInOneLabMode || input.allowTechReportApproval),
+        allowTechPatientRegistration: input.allInOneLabMode ? true : input.allowTechPatientRegistration !== false,
+        allowTechCatalogEdit: Boolean(input.allInOneLabMode || input.allowTechCatalogEdit),
+        allInOneLabMode: Boolean(input.allInOneLabMode),
         subscriptionPlan: plan.code,
         subscriptionStatus: 'ACTIVE',
         planStartedAt: now,
