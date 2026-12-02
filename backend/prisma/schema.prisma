@@ -425,3 +425,12 @@ model SubscriptionLog {
   tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   @@index([tenantId, createdAt])
 }
+
+model PlatformPaymentConfig {
+  id                   String   @id @default("default")
+  razorpayKeyId        String?
+  razorpayKeySecretEnc String?
+  businessName         String   @default("PLMS Pathology SaaS")
+  updatedBy            String?
+  updatedAt            DateTime @updatedAt
+}

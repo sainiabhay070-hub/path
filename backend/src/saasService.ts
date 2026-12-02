@@ -67,6 +67,42 @@ export function isRazorpayConfigured(): boolean {
   return Boolean(process.env.RAZORPAY_KEY_ID?.trim() && process.env.RAZORPAY_KEY_SECRET?.trim());
 }
 
+function getGatewayCipherKey(): Buffer {
+  const material =
+    process.env.RAZORPAY_CONFIG_ENCRYPTION_KEY?.trim() ||
+    process.env.JWT_SECRET?.trim() ||
+    process.env.DATABASE_URL?.trim() ||
+    'plms-saas-fallback-cipher-key';
+  return crypto.createHash('sha256').update(material).digest();
+}
+
+function encryptGatewaySecret(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getGatewayCipherKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString('base64')}:${authTag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+function decryptGatewaySecret(payload?: string | null): string {
+  if (!payload) return '';
+  try {
+    const parts = payload.split(':');
+    if (parts.length !== 3) return '';
+    const [ivB64, tagB64, encB64] = parts;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getGatewayCipherKey(),
+      Buffer.from(ivB64, 'base64')
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+    const plain = Buffer.concat([decipher.update(Buffer.from(encB64, 'base64')), decipher.final()]);
+    return plain.toString('utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
 export function computeTenantSubscriptionState(tenant: {
   isActive: boolean;
   planExpiresAt?: Date | null;
@@ -546,11 +582,149 @@ class SaasService {
     };
   }
 
+  public async getRazorpayCredentials() {
+    let dbCfg: any = null;
+    try {
+      dbCfg = await prisma.platformPaymentConfig.findUnique({ where: { id: 'default' } });
+    } catch {
+      dbCfg = null;
+    }
+
+    const dbKeyId = dbCfg?.razorpayKeyId?.trim() || '';
+    const dbKeySecret = decryptGatewaySecret(dbCfg?.razorpayKeySecretEnc);
+    if (dbKeyId && dbKeySecret) {
+      return {
+        keyId: dbKeyId,
+        keySecret: dbKeySecret,
+        businessName: dbCfg?.businessName?.trim() || 'PLMS Pathology SaaS',
+        source: 'DATABASE' as const,
+        updatedAt: dbCfg?.updatedAt || null,
+        updatedBy: dbCfg?.updatedBy || null
+      };
+    }
+
+    const envKeyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
+    const envKeySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+    if (envKeyId && envKeySecret) {
+      return {
+        keyId: envKeyId,
+        keySecret: envKeySecret,
+        businessName: process.env.RAZORPAY_BUSINESS_NAME?.trim() || dbCfg?.businessName?.trim() || 'PLMS Pathology SaaS',
+        source: 'ENV' as const,
+        updatedAt: null,
+        updatedBy: null
+      };
+    }
+
+    return {
+      keyId: '',
+      keySecret: '',
+      businessName: dbCfg?.businessName?.trim() || 'PLMS Pathology SaaS',
+      source: 'NONE' as const,
+      updatedAt: null,
+      updatedBy: null
+    };
+  }
+
+  public async getRazorpayPublicConfig() {
+    const creds = await this.getRazorpayCredentials();
+    const enabled = Boolean(creds.keyId && creds.keySecret);
+    const mode = creds.keyId.startsWith('rzp_live_')
+      ? 'LIVE'
+      : creds.keyId.startsWith('rzp_test_')
+        ? 'TEST'
+        : null;
+    const maskedKeyId = creds.keyId
+      ? creds.keyId.length > 12
+        ? `${creds.keyId.slice(0, 10)}••••${creds.keyId.slice(-4)}`
+        : creds.keyId
+      : null;
+
+    return {
+      enabled,
+      keyId: enabled ? creds.keyId : null,
+      maskedKeyId,
+      mode,
+      source: creds.source,
+      businessName: creds.businessName,
+      updatedAt: creds.updatedAt,
+      updatedBy: creds.updatedBy
+    };
+  }
+
+  public async saveRazorpayCredentials(
+    keyIdInput: string,
+    keySecretInput: string,
+    businessNameInput: string,
+    performedBy: string
+  ) {
+    const keyId = keyIdInput.trim();
+    const keySecret = keySecretInput.trim();
+    const businessName = businessNameInput.trim() || 'PLMS Pathology SaaS';
+
+    if (!/^rzp_(test|live)_[A-Za-z0-9]{8,}$/.test(keyId)) {
+      throw new Error('Invalid Razorpay Key ID format. Expected rzp_test_... or rzp_live_...');
+    }
+    if (keySecret.length < 10) {
+      throw new Error('Invalid Razorpay Key Secret. Please paste the full Key Secret from Razorpay Dashboard.');
+    }
+
+    // Verify credentials against Razorpay API before persisting
+    const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    const probeResp = await fetch('https://api.razorpay.com/v1/orders?count=1', {
+      method: 'GET',
+      headers: { Authorization: `Basic ${auth}` }
+    });
+    if (!probeResp.ok) {
+      let rzpError = `Razorpay rejected these keys (HTTP ${probeResp.status}).`;
+      try {
+        const errBody: any = await probeResp.json();
+        if (errBody?.error?.description) rzpError = `Razorpay Error: ${errBody.error.description}`;
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(rzpError);
+    }
+
+    await prisma.platformPaymentConfig.upsert({
+      where: { id: 'default' },
+      create: {
+        id: 'default',
+        razorpayKeyId: keyId,
+        razorpayKeySecretEnc: encryptGatewaySecret(keySecret),
+        businessName,
+        updatedBy: performedBy
+      },
+      update: {
+        razorpayKeyId: keyId,
+        razorpayKeySecretEnc: encryptGatewaySecret(keySecret),
+        businessName,
+        updatedBy: performedBy
+      }
+    });
+
+    return this.getRazorpayPublicConfig();
+  }
+
+  public async clearRazorpayCredentials() {
+    try {
+      await prisma.platformPaymentConfig.updateMany({
+        where: { id: 'default' },
+        data: {
+          razorpayKeyId: null,
+          razorpayKeySecretEnc: null
+        }
+      });
+    } catch {
+      // ignore if row absent
+    }
+    return this.getRazorpayPublicConfig();
+  }
+
   public async createRazorpayOrder(tenant: any, amountInRupees: number, receiptTag: string, notes: Record<string, string>) {
-    const keyId = process.env.RAZORPAY_KEY_ID?.trim();
-    const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
-    if (!keyId || !keySecret) {
-      throw new Error('Razorpay API keys (RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET) are not configured on the server yet.');
+    const creds = await this.getRazorpayCredentials();
+    if (!creds.keyId || !creds.keySecret) {
+      throw new Error('Razorpay API keys are not configured yet. Please add Razorpay Key ID & Secret in SaaS Super Admin -> Razorpay Setup.');
     }
 
     const amountPaise = Math.round(amountInRupees * 100);
@@ -558,7 +732,7 @@ class SaasService {
       throw new Error('Minimum online recharge amount is ₹1.');
     }
 
-    const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    const auth = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
     const resp = await fetch('https://api.razorpay.com/v1/orders', {
       method: 'POST',
       headers: {
@@ -583,17 +757,173 @@ class SaasService {
       amountPaise: data.amount,
       amountRupees: amountInRupees,
       currency: data.currency || 'INR',
-      keyId
+      keyId: creds.keyId,
+      businessName: creds.businessName
     };
   }
 
-  public verifyRazorpaySignature(orderId: string, paymentId: string, signature: string): boolean {
-    const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
-    if (!keySecret || !orderId || !paymentId || !signature) return false;
-    const expected = crypto.createHmac('sha256', keySecret).update(`${orderId}|${paymentId}`).digest('hex');
+  public async verifyRazorpaySignature(orderId: string, paymentId: string, signature: string): Promise<boolean> {
+    const creds = await this.getRazorpayCredentials();
+    if (!creds.keySecret || !orderId || !paymentId || !signature) return false;
+    const expected = crypto.createHmac('sha256', creds.keySecret).update(`${orderId}|${paymentId}`).digest('hex');
     const bufA = Buffer.from(expected, 'utf8');
     const bufB = Buffer.from(signature.trim(), 'utf8');
     return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+  }
+
+  public async createRazorpayUpiQrCode(
+    tenant: any,
+    amountInRupees: number,
+    planCode: string | undefined,
+    performedBy: string
+  ) {
+    const creds = await this.getRazorpayCredentials();
+    if (!creds.keyId || !creds.keySecret) {
+      throw new Error('Razorpay API keys are not configured yet. Please add Razorpay Key ID & Secret in SaaS Super Admin -> Razorpay Setup.');
+    }
+
+    let finalAmount = amountInRupees;
+    let description = `Lab Wallet Recharge (${tenant.labCode})`;
+    const cleanPlan = planCode && SAAS_PLANS[planCode] && SAAS_PLANS[planCode].price > 0 ? planCode : undefined;
+    if (cleanPlan) {
+      finalAmount = SAAS_PLANS[cleanPlan].price;
+      description = `${SAAS_PLANS[cleanPlan].name} (${tenant.labCode})`;
+    }
+
+    const amountPaise = Math.round(finalAmount * 100);
+    if (amountPaise < 10000 || amountPaise > 20000000) {
+      throw new Error('QR payment amount must be between ₹100 and ₹2,00,000.');
+    }
+
+    const closeBy = Math.floor(Date.now() / 1000) + 15 * 60;
+    const auth = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
+    const resp = await fetch('https://api.razorpay.com/v1/payments/qr_codes', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${auth}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        type: 'upi_qr',
+        name: creds.businessName.slice(0, 80),
+        usage: 'single_use',
+        fixed_amount: true,
+        payment_amount: amountPaise,
+        description: description.slice(0, 250),
+        close_by: closeBy,
+        notes: {
+          tenantId: tenant.id,
+          labCode: tenant.labCode,
+          requestedBy: performedBy,
+          ...(cleanPlan ? { planCode: cleanPlan } : {})
+        }
+      })
+    });
+
+    const data: any = await resp.json();
+    if (!resp.ok || !data.id || !data.image_url) {
+      const apiErr = data?.error?.description || 'Failed to generate Razorpay UPI QR Code.';
+      throw new Error(
+        `${apiErr} (Tip: Ensure QR Codes is enabled in Razorpay Dashboard, or click "Pay via Razorpay" above which also includes UPI QR inside Checkout.)`
+      );
+    }
+
+    return {
+      qrId: data.id as string,
+      imageUrl: data.image_url as string,
+      status: data.status || 'active',
+      amountRupees: finalAmount,
+      amountPaise,
+      expiresAt: ((data.close_by as number) || closeBy) * 1000,
+      businessName: creds.businessName,
+      planCode: cleanPlan || null,
+      mode: creds.keyId.startsWith('rzp_live_') ? 'LIVE' : 'TEST'
+    };
+  }
+
+  public async checkAndCreditRazorpayQrPayment(tenantId: string, qrId: string, performedBy: string) {
+    const creds = await this.getRazorpayCredentials();
+    if (!creds.keyId || !creds.keySecret) {
+      throw new Error('Razorpay API keys are not configured.');
+    }
+
+    const cleanQrId = qrId.trim();
+    if (!/^qr_[A-Za-z0-9]+$/.test(cleanQrId)) {
+      throw new Error('Invalid Razorpay QR ID.');
+    }
+
+    const auth = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
+    const [qrResp, paymentsResp] = await Promise.all([
+      fetch(`https://api.razorpay.com/v1/payments/qr_codes/${encodeURIComponent(cleanQrId)}`, {
+        headers: { Authorization: `Basic ${auth}` }
+      }),
+      fetch(`https://api.razorpay.com/v1/payments/qr_codes/${encodeURIComponent(cleanQrId)}/payments`, {
+        headers: { Authorization: `Basic ${auth}` }
+      })
+    ]);
+
+    const qrData: any = await qrResp.json();
+    if (!qrResp.ok || !qrData?.id) {
+      throw new Error(qrData?.error?.description || 'Could not fetch Razorpay QR details.');
+    }
+
+    if (qrData.notes?.tenantId !== tenantId) {
+      throw new Error('This Razorpay QR code does not belong to your laboratory.');
+    }
+
+    const paymentsData: any = await paymentsResp.json();
+    const items: any[] = Array.isArray(paymentsData?.items) ? paymentsData.items : [];
+    const capturedPayment = items.find((p) => p && (p.status === 'captured' || p.captured === true) && Number(p.amount) >= 100);
+
+    if (!capturedPayment) {
+      return {
+        paid: false,
+        qrStatus: qrData.status || 'active',
+        expiresAt: qrData.close_by ? qrData.close_by * 1000 : null
+      };
+    }
+
+    const paidRupees = Math.round(Number(capturedPayment.amount) / 100);
+    const planCode = typeof qrData.notes?.planCode === 'string' ? qrData.notes.planCode : '';
+
+    if (planCode && SAAS_PLANS[planCode] && SAAS_PLANS[planCode].price > 0 && paidRupees >= SAAS_PLANS[planCode].price) {
+      const planResult = await this.activatePlanDirect(
+        tenantId,
+        planCode,
+        'RAZORPAY',
+        String(capturedPayment.id),
+        performedBy
+      );
+      return {
+        paid: true,
+        creditedType: 'PLAN',
+        amountRupees: paidRupees,
+        paymentId: capturedPayment.id,
+        planCode,
+        message: `${SAAS_PLANS[planCode].name} activated via Razorpay UPI QR!`,
+        ...planResult
+      };
+    }
+
+    const creditResult = await this.creditWalletFromRazorpay(
+      tenantId,
+      paidRupees,
+      String(capturedPayment.id),
+      String(capturedPayment.order_id || cleanQrId),
+      performedBy
+    );
+
+    return {
+      paid: true,
+      creditedType: 'WALLET',
+      amountRupees: paidRupees,
+      paymentId: capturedPayment.id,
+      walletBalance: creditResult.walletBalance,
+      duplicate: creditResult.duplicate,
+      message: creditResult.duplicate
+        ? 'UPI QR payment already verified & credited earlier.'
+        : `₹${paidRupees} UPI QR payment received via Razorpay & added to Lab Wallet!`
+    };
   }
 
   public async creditWalletFromRazorpay(
@@ -838,6 +1168,20 @@ class SaasService {
     return prisma.$transaction(async (tx) => {
       const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
       if (!tenant) throw new Error('Laboratory not found');
+
+      if (source === 'RAZORPAY' && paymentRef) {
+        const existingSub = await tx.subscriptionLog.findFirst({
+          where: { tenantId, paymentRef }
+        });
+        if (existingSub) {
+          return {
+            duplicate: true,
+            tenant: formatTenantSummary(tenant),
+            subscription: existingSub,
+            performedBy
+          };
+        }
+      }
 
       const now = new Date();
       const baseDate =

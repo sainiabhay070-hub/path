@@ -1797,7 +1797,7 @@ app.put('/api/tests/:id', requireActiveAuth, requireActiveSubscription, requireR
 app.get('/api/saas/wallet', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tenant = await resolveActiveLabTenant(req);
-    const [transactions, subscriptions] = await Promise.all([
+    const [transactions, subscriptions, rzpCfg] = await Promise.all([
       prisma.walletTransaction.findMany({
         where: { tenantId: tenant.id },
         orderBy: { createdAt: 'desc' },
@@ -1807,15 +1807,17 @@ app.get('/api/saas/wallet', requireActiveAuth, async (req: AuthenticatedRequest,
         where: { tenantId: tenant.id },
         orderBy: { createdAt: 'desc' },
         take: 25
-      })
+      }),
+      saasService.getRazorpayPublicConfig()
     ]);
 
     res.json({
       tenant: formatTenantSummary(tenant),
       plans: Object.values(SAAS_PLANS),
-      razorpayEnabled: isRazorpayConfigured(),
-      razorpayKeyId: isRazorpayConfigured() ? process.env.RAZORPAY_KEY_ID : null,
-      upiReceiverHint: process.env.SAAS_UPI_ID || 'plms.saas@upi',
+      razorpayEnabled: rzpCfg.enabled,
+      razorpayKeyId: rzpCfg.keyId,
+      razorpayMode: rzpCfg.mode,
+      razorpayBusinessName: rzpCfg.businessName,
       transactions,
       subscriptions
     });
@@ -1860,7 +1862,12 @@ app.post('/api/wallet/razorpay/verify', requireActiveAuth, requireRole(['LAB_ADM
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature, amount, planCode } = req.body || {};
     const tenant = await resolveActiveLabTenant(req);
 
-    if (!saasService.verifyRazorpaySignature(razorpay_order_id, razorpay_payment_id, razorpay_signature)) {
+    const signatureOk = await saasService.verifyRazorpaySignature(
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature
+    );
+    if (!signatureOk) {
       return res.status(400).json({
         success: false,
         error: 'Payment signature verification failed. No balance was credited.'
@@ -1900,6 +1907,31 @@ app.post('/api/wallet/razorpay/verify', requireActiveAuth, requireRole(['LAB_ADM
     });
   } catch (error: any) {
     res.status(400).json({ success: false, error: error?.message || 'Failed to verify Razorpay payment' });
+  }
+});
+
+app.post('/api/wallet/razorpay/create-qr', requireActiveAuth, requireRole(['LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { amount, planCode } = req.body || {};
+    const tenant = await resolveActiveLabTenant(req);
+    const cleanAmount = sanitizeNumber(amount, 100, 200000, 1299);
+    const cleanPlan = typeof planCode === 'string' && planCode.trim() ? sanitizeString(planCode, 30).toUpperCase() : undefined;
+
+    const qr = await saasService.createRazorpayUpiQrCode(tenant, cleanAmount, cleanPlan, req.user!.email);
+    res.json({ success: true, ...qr });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to generate Razorpay UPI QR Code' });
+  }
+});
+
+app.get('/api/wallet/razorpay/qr-status/:qrId', requireActiveAuth, requireRole(['LAB_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const tenant = await resolveActiveLabTenant(req);
+    const qrId = sanitizeString(req.params.qrId, 80);
+    const result = await saasService.checkAndCreditRazorpayQrPayment(tenant.id, qrId, req.user!.email);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to verify Razorpay QR payment status' });
   }
 });
 
@@ -1963,16 +1995,52 @@ app.post('/api/saas/subscribe', requireActiveAuth, requireRole(['LAB_ADMIN', 'SU
 // -------------------------------------------------------------
 app.get('/api/super-admin/labs', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const data = await saasService.listAllLabs();
+    const [data, rzpCfg] = await Promise.all([
+      saasService.listAllLabs(),
+      saasService.getRazorpayPublicConfig()
+    ]);
     res.json({
       ...data,
       plans: Object.values(SAAS_PLANS),
       masterCategories: catalogService.getMasterCategories(),
-      razorpayEnabled: isRazorpayConfigured()
+      razorpayEnabled: rzpCfg.enabled,
+      razorpayConfig: rzpCfg
     });
   } catch (error) {
     console.error('Super Admin Labs fetch error:', error);
     res.status(500).json({ success: false, error: 'Failed to load SaaS laboratories overview' });
+  }
+});
+
+app.post('/api/super-admin/razorpay-config', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { keyId, keySecret, businessName } = req.body || {};
+    const config = await saasService.saveRazorpayCredentials(
+      sanitizeString(keyId || '', 80),
+      sanitizeString(keySecret || '', 120),
+      sanitizeString(businessName || 'PLMS Pathology SaaS', 80),
+      req.user!.email
+    );
+    res.json({
+      success: true,
+      message: `Razorpay (${config.mode}) verified & activated for all Labs!`,
+      config
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to save Razorpay configuration' });
+  }
+});
+
+app.delete('/api/super-admin/razorpay-config', requireActiveAuth, requireRole(['SUPER_ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const config = await saasService.clearRazorpayCredentials();
+    res.json({
+      success: true,
+      message: 'Database Razorpay credentials cleared.',
+      config
+    });
+  } catch (error: any) {
+    res.status(400).json({ success: false, error: error?.message || 'Failed to clear Razorpay configuration' });
   }
 });
 

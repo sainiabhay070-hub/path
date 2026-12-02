@@ -20,7 +20,11 @@ import {
   Search,
   Clock,
   IndianRupee,
-  ArrowRight
+  ArrowRight,
+  CreditCard,
+  KeyRound,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { API_BASE_URL } from '../apiConfig';
 import { getCategoryIcon } from '../utils/testSearch';
@@ -93,6 +97,32 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
   // Per-Lab PDF Upload Ref
   const [uploadingPdfLabId, setUploadingPdfLabId] = useState<string | null>(null);
 
+  // Razorpay Gateway Configuration Modal State
+  const [razorpayConfig, setRazorpayConfig] = useState<{
+    enabled: boolean;
+    keyId: string | null;
+    maskedKeyId: string | null;
+    mode: 'LIVE' | 'TEST' | null;
+    source: 'DATABASE' | 'ENV' | 'NONE';
+    businessName: string;
+    updatedAt?: string | null;
+    updatedBy?: string | null;
+  }>({
+    enabled: false,
+    keyId: null,
+    maskedKeyId: null,
+    mode: null,
+    source: 'NONE',
+    businessName: 'PLMS Pathology SaaS'
+  });
+  const [showRzpModal, setShowRzpModal] = useState(false);
+  const [rzpKeyId, setRzpKeyId] = useState('');
+  const [rzpKeySecret, setRzpKeySecret] = useState('');
+  const [rzpBusinessName, setRzpBusinessName] = useState('PLMS Pathology SaaS');
+  const [showRzpSecret, setShowRzpSecret] = useState(false);
+  const [isSavingRzp, setIsSavingRzp] = useState(false);
+  const [rzpModalError, setRzpModalError] = useState('');
+
   const fetchOverview = async () => {
     setLoading(true);
     setErrorMsg('');
@@ -103,6 +133,10 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
       setPlans(res.data?.plans || []);
       setMasterCategories(res.data?.masterCategories || []);
       if (res.data?.platformStats) setStats(res.data.platformStats);
+      if (res.data?.razorpayConfig) {
+        setRazorpayConfig(res.data.razorpayConfig);
+        setRzpBusinessName(res.data.razorpayConfig.businessName || 'PLMS Pathology SaaS');
+      }
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.error || 'Failed to load SaaS Super Admin console.');
     } finally {
@@ -243,6 +277,56 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
     }
   };
 
+  const openRazorpaySetupModal = () => {
+    setRzpModalError('');
+    setRzpKeyId(razorpayConfig.keyId || '');
+    setRzpKeySecret('');
+    setRzpBusinessName(razorpayConfig.businessName || 'PLMS Pathology SaaS');
+    setShowRzpModal(true);
+  };
+
+  const handleSaveRazorpayConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingRzp) return;
+    setRzpModalError('');
+    setIsSavingRzp(true);
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/super-admin/razorpay-config`, {
+        keyId: rzpKeyId,
+        keySecret: rzpKeySecret,
+        businessName: rzpBusinessName
+      });
+      setNotice(res.data?.message || 'Razorpay & UPI QR verified and activated!');
+      if (res.data?.config) setRazorpayConfig(res.data.config);
+      setShowRzpModal(false);
+      setRzpKeySecret('');
+      await fetchOverview();
+    } catch (err: any) {
+      setRzpModalError(err?.response?.data?.error || 'Failed to verify Razorpay credentials.');
+    } finally {
+      setIsSavingRzp(false);
+    }
+  };
+
+  const handleClearRazorpayConfig = async () => {
+    if (!window.confirm('Clear saved Razorpay API keys from database?')) return;
+    setIsSavingRzp(true);
+    setRzpModalError('');
+    try {
+      const res = await axios.delete(`${API_BASE_URL}/api/super-admin/razorpay-config`);
+      setNotice(res.data?.message || 'Saved Razorpay credentials cleared.');
+      if (res.data?.config) setRazorpayConfig(res.data.config);
+      setRzpKeyId('');
+      setRzpKeySecret('');
+      setShowRzpModal(false);
+      await fetchOverview();
+    } catch (err: any) {
+      setRzpModalError(err?.response?.data?.error || 'Failed to clear Razorpay keys.');
+    } finally {
+      setIsSavingRzp(false);
+    }
+  };
+
   const handleResolveRecharge = async (txId: string, action: 'APPROVE' | 'REJECT') => {
     try {
       const res = await axios.post(`${API_BASE_URL}/api/super-admin/recharges/${txId}/resolve`, { action });
@@ -326,6 +410,18 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={openRazorpaySetupModal}
+            className={`flex-1 sm:flex-initial flex items-center justify-center space-x-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              razorpayConfig.enabled
+                ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-400/40'
+                : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/40'
+            }`}
+          >
+            <CreditCard className="h-4 w-4" />
+            <span>{razorpayConfig.enabled ? `Razorpay (${razorpayConfig.mode})` : 'Razorpay Setup'}</span>
+          </button>
           {viewMode === 'overview' && onOpenLabsList && (
             <button
               type="button"
@@ -397,10 +493,37 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
           <h4 className="text-2xl font-extrabold text-purple-600 mt-1">₹{stats.totalWalletLiability.toLocaleString('en-IN')}</h4>
           <p className="text-[11px] text-slate-400 mt-1">Unspent balance held by Labs</p>
         </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-xs text-slate-500 font-semibold">Pending UPI Recharges</p>
-          <h4 className="text-2xl font-extrabold text-amber-600 mt-1">{stats.pendingRechargeCount}</h4>
-          <p className="text-[11px] text-slate-400 mt-1">Awaiting Super Admin approval</p>
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
+          {stats.pendingRechargeCount > 0 ? (
+            <>
+              <p className="text-xs text-slate-500 font-semibold">Pending Manual Recharges</p>
+              <h4 className="text-2xl font-extrabold text-amber-600 mt-1">{stats.pendingRechargeCount}</h4>
+              <p className="text-[11px] text-slate-400 mt-1">Legacy approvals waiting below</p>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-slate-500 font-semibold">Razorpay UPI QR Gateway</p>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  razorpayConfig.enabled
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}>
+                  {razorpayConfig.enabled ? razorpayConfig.mode : 'Not Set'}
+                </span>
+              </div>
+              <p className="text-sm font-extrabold text-slate-800 mt-1 truncate">
+                {razorpayConfig.enabled ? (razorpayConfig.maskedKeyId || 'Active') : 'Keys Required'}
+              </p>
+              <button
+                type="button"
+                onClick={openRazorpaySetupModal}
+                className="text-[11px] font-bold text-blue-600 hover:underline text-left mt-1 cursor-pointer"
+              >
+                {razorpayConfig.enabled ? 'Update Razorpay Keys →' : 'Configure Razorpay Keys →'}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1115,6 +1238,136 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                 <button type="submit" disabled={isAdjustingWallet} className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold cursor-pointer">
                   {isAdjustingWallet ? 'Processing...' : 'Confirm Adjustment'}
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* RAZORPAY & UPI QR GATEWAY SETUP MODAL */}
+      {showRzpModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
+            <div className="px-5 py-4 bg-gradient-to-r from-slate-900 to-blue-950 text-white flex items-center justify-between">
+              <div className="flex items-center space-x-2.5">
+                <div className="bg-blue-500/25 p-2 rounded-xl border border-blue-400/30">
+                  <KeyRound className="h-4 w-4 text-blue-200" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-sm">Razorpay &amp; UPI QR Gateway Setup</h4>
+                  <p className="text-[11px] text-slate-300">Instant checkout &amp; scannable UPI QR across all customer Labs</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRzpModal(false)}
+                className="p-1.5 hover:bg-white/10 rounded-lg cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRazorpayConfig} className="p-5 space-y-4 text-xs">
+              <div className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                razorpayConfig.enabled
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}>
+                <div>
+                  <p className="font-bold">
+                    Status: {razorpayConfig.enabled ? `Connected (${razorpayConfig.mode} • ${razorpayConfig.source})` : 'Not Configured Yet'}
+                  </p>
+                  <p className="text-[11px] opacity-80">
+                    {razorpayConfig.enabled
+                      ? `Key: ${razorpayConfig.maskedKeyId}${razorpayConfig.updatedBy ? ` • Saved by ${razorpayConfig.updatedBy}` : ''}`
+                      : 'Enter your Razorpay Key ID & Key Secret from Razorpay Dashboard → Account & Settings → API Keys.'}
+                  </p>
+                </div>
+              </div>
+
+              {rzpModalError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2.5 rounded-xl font-semibold">
+                  {rzpModalError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Business Name on UPI QR &amp; Checkout</label>
+                <input
+                  type="text"
+                  value={rzpBusinessName}
+                  onChange={(e) => setRzpBusinessName(e.target.value)}
+                  placeholder="e.g. PLMS Pathology SaaS"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Razorpay Key ID *</label>
+                <input
+                  type="text"
+                  required
+                  value={rzpKeyId}
+                  onChange={(e) => setRzpKeyId(e.target.value)}
+                  placeholder="rzp_test_xxxxxxxxxx or rzp_live_xxxxxxxxxx"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Razorpay Key Secret *</label>
+                <div className="relative">
+                  <input
+                    type={showRzpSecret ? 'text' : 'password'}
+                    required
+                    value={rzpKeySecret}
+                    onChange={(e) => setRzpKeySecret(e.target.value)}
+                    placeholder="Paste your Razorpay Key Secret (encrypted in DB)"
+                    className="w-full px-3 py-2 pr-10 border border-slate-300 rounded-xl font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRzpSecret(!showRzpSecret)}
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showRzpSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Keys are verified directly with Razorpay API and stored with AES-256-GCM encryption in Neon Cloud DB.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
+                {razorpayConfig.source === 'DATABASE' ? (
+                  <button
+                    type="button"
+                    disabled={isSavingRzp}
+                    onClick={handleClearRazorpayConfig}
+                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold cursor-pointer"
+                  >
+                    Disconnect Keys
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowRzpModal(false)}
+                    className="px-4 py-2 border border-slate-300 rounded-xl font-bold text-slate-600 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingRzp}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl font-bold flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    {isSavingRzp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                    <span>{isSavingRzp ? 'Verifying with Razorpay...' : 'Verify & Save Keys'}</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>

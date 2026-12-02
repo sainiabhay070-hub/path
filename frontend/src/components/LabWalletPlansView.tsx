@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
   Wallet,
@@ -11,12 +11,26 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   Sparkles,
-  RefreshCw
+  RefreshCw,
+  QrCode,
+  ShieldCheck,
+  Smartphone,
+  X
 } from 'lucide-react';
 import { API_BASE_URL } from '../apiConfig';
 
 interface LabWalletPlansViewProps {
   onTenantUpdated?: (tenant: any) => void;
+}
+
+interface ActiveQrState {
+  qrId: string;
+  imageUrl: string;
+  amountRupees: number;
+  expiresAt: number;
+  planCode: string | null;
+  mode: string;
+  businessName: string;
 }
 
 declare global {
@@ -32,13 +46,18 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
   const [transactions, setTransactions] = useState<any[]>([]);
   const [subscriptions, setSubscriptions] = useState<any[]>([]);
   const [razorpayEnabled, setRazorpayEnabled] = useState(false);
-  const [upiReceiverHint, setUpiReceiverHint] = useState('plms.saas@upi');
+  const [razorpayMode, setRazorpayMode] = useState<'LIVE' | 'TEST' | null>(null);
+  const [razorpayBusinessName, setRazorpayBusinessName] = useState('PLMS Pathology SaaS');
 
   const [rechargeAmount, setRechargeAmount] = useState('1299');
-  const [utrNumber, setUtrNumber] = useState('');
   const [processing, setProcessing] = useState(false);
+  const [qrGenerating, setQrGenerating] = useState(false);
+  const [qrChecking, setQrChecking] = useState(false);
+  const [activeQr, setActiveQr] = useState<ActiveQrState | null>(null);
+  const [qrRemainingSec, setQrRemainingSec] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const qrPollInFlightRef = useRef(false);
 
   const fetchWalletData = async () => {
     setLoading(true);
@@ -53,7 +72,8 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
       setTransactions(res.data?.transactions || []);
       setSubscriptions(res.data?.subscriptions || []);
       setRazorpayEnabled(Boolean(res.data?.razorpayEnabled));
-      if (res.data?.upiReceiverHint) setUpiReceiverHint(res.data.upiReceiverHint);
+      setRazorpayMode(res.data?.razorpayMode || null);
+      if (res.data?.razorpayBusinessName) setRazorpayBusinessName(res.data.razorpayBusinessName);
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.error || 'Failed to load Lab Wallet & Subscriptions.');
     } finally {
@@ -64,6 +84,56 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
   useEffect(() => {
     fetchWalletData();
   }, []);
+
+  const checkQrPaymentStatus = async (qrId: string, silent = false) => {
+    if (qrPollInFlightRef.current) return;
+    qrPollInFlightRef.current = true;
+    if (!silent) setQrChecking(true);
+    try {
+      const res = await axios.get(`${API_BASE_URL}/api/wallet/razorpay/qr-status/${encodeURIComponent(qrId)}`);
+      if (res.data?.paid) {
+        setActiveQr(null);
+        setStatusMsg(res.data?.message || 'Razorpay UPI QR payment verified & credited!');
+        await fetchWalletData();
+      } else if (!silent) {
+        setStatusMsg('Waiting for payment confirmation... Complete the UPI payment on your phone and wait a moment.');
+      }
+    } catch (err: any) {
+      if (!silent) {
+        setErrorMsg(err?.response?.data?.error || 'Could not check QR payment status.');
+      }
+    } finally {
+      qrPollInFlightRef.current = false;
+      if (!silent) setQrChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeQr) {
+      setQrRemainingSec(0);
+      return;
+    }
+
+    const updateTimer = () => {
+      const secs = Math.max(0, Math.floor((activeQr.expiresAt - Date.now()) / 1000));
+      setQrRemainingSec(secs);
+      if (secs <= 0) {
+        setActiveQr(null);
+        setErrorMsg('Razorpay UPI QR expired after 15 minutes. Generate a fresh QR code to pay.');
+      }
+    };
+
+    updateTimer();
+    const countdownId = window.setInterval(updateTimer, 1000);
+    const pollId = window.setInterval(() => {
+      checkQrPaymentStatus(activeQr.qrId, true);
+    }, 4000);
+
+    return () => {
+      window.clearInterval(countdownId);
+      window.clearInterval(pollId);
+    };
+  }, [activeQr?.qrId]);
 
   const loadRazorpayScript = (): Promise<boolean> => {
     return new Promise((resolve) => {
@@ -89,7 +159,7 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
 
       const scriptOk = await loadRazorpayScript();
       if (!scriptOk || !window.Razorpay) {
-        setErrorMsg('Could not load Razorpay Checkout SDK. Check internet access or use UPI / UTR submission.');
+        setErrorMsg('Could not load Razorpay Checkout SDK. Check internet access or use the Razorpay UPI QR option.');
         setProcessing(false);
         return;
       }
@@ -98,9 +168,21 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
         key: keyId,
         amount: amountPaise,
         currency: 'INR',
-        name: 'PLMS Pathology SaaS',
+        name: razorpayBusinessName || 'PLMS Pathology SaaS',
         description: opts.description,
         order_id: orderId,
+        config: {
+          display: {
+            blocks: {
+              upi: {
+                name: 'Pay via UPI QR / GPay / PhonePe',
+                instruments: [{ method: 'upi' }]
+              }
+            },
+            sequence: ['block.upi', 'block.card', 'block.netbanking'],
+            preferences: { show_default_blocks: true }
+          }
+        },
         prefill: {
           name: tenant?.labName || 'Pathology Lab',
           email: tenant?.email || '',
@@ -134,25 +216,37 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
     }
   };
 
-  const handleManualUpiSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (processing) return;
+  const handleGenerateUpiQr = async (opts: { amount?: number; planCode?: string }) => {
+    if (qrGenerating || processing) return;
     setErrorMsg('');
     setStatusMsg('');
-    setProcessing(true);
+    setQrGenerating(true);
     try {
-      const res = await axios.post(`${API_BASE_URL}/api/wallet/manual-recharge`, {
-        amount: Number(rechargeAmount) || 0,
-        utrNumber
+      const res = await axios.post(`${API_BASE_URL}/api/wallet/razorpay/create-qr`, {
+        amount: opts.amount,
+        planCode: opts.planCode
       });
-      setStatusMsg(res.data?.message || 'UPI Recharge submitted for Super Admin approval!');
-      setUtrNumber('');
-      await fetchWalletData();
+      setActiveQr({
+        qrId: res.data.qrId,
+        imageUrl: res.data.imageUrl,
+        amountRupees: res.data.amountRupees,
+        expiresAt: res.data.expiresAt,
+        planCode: res.data.planCode || null,
+        mode: res.data.mode || 'LIVE',
+        businessName: res.data.businessName || razorpayBusinessName
+      });
+      setStatusMsg(`Razorpay UPI QR generated for ₹${res.data.amountRupees}. Scan with any UPI app — wallet updates automatically!`);
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.error || 'Failed to submit manual recharge.');
+      setErrorMsg(err?.response?.data?.error || 'Failed to generate Razorpay UPI QR Code.');
     } finally {
-      setProcessing(false);
+      setQrGenerating(false);
     }
+  };
+
+  const formatQrCountdown = (totalSecs: number) => {
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
   const handleBuyPlanFromWallet = async (planCode: string, planName: string, price: number) => {
@@ -299,15 +393,26 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
                     <span>Activate with Wallet (₹{plan.price})</span>
                   </button>
                   {razorpayEnabled && (
-                    <button
-                      type="button"
-                      disabled={processing}
-                      onClick={() => handleRazorpayCheckout({ planCode: plan.code, description: `PLMS ${plan.name}` })}
-                      className="w-full py-2 px-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 cursor-pointer"
-                    >
-                      <CreditCard className="h-3.5 w-3.5" />
-                      <span>Pay Direct via Razorpay</span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={processing || qrGenerating}
+                        onClick={() => handleRazorpayCheckout({ planCode: plan.code, description: `PLMS ${plan.name}` })}
+                        className="py-2 px-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-[11px] font-bold flex items-center justify-center space-x-1 cursor-pointer"
+                      >
+                        <CreditCard className="h-3.5 w-3.5 shrink-0" />
+                        <span>Razorpay</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={processing || qrGenerating}
+                        onClick={() => handleGenerateUpiQr({ planCode: plan.code })}
+                        className="py-2 px-2.5 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 border border-indigo-200 rounded-xl text-[11px] font-bold flex items-center justify-center space-x-1 cursor-pointer"
+                      >
+                        <QrCode className="h-3.5 w-3.5 shrink-0" />
+                        <span>UPI QR</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -319,12 +424,12 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
       {/* RECHARGE WALLET SECTION */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-sm">
-          <div className="flex items-center justify-between border-b pb-3">
+          <div className="flex items-center justify-between border-b pb-3 gap-2">
             <h4 className="font-bold text-slate-800 text-sm">Recharge Lab Wallet</h4>
-            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
               razorpayEnabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'
             }`}>
-              {razorpayEnabled ? 'Razorpay Live' : 'UPI / Super Admin Verification Ready'}
+              {razorpayEnabled ? `Razorpay UPI QR • ${razorpayMode || 'LIVE'}` : 'Razorpay Setup Pending'}
             </span>
           </div>
 
@@ -354,51 +459,149 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
             />
           </div>
 
-          {razorpayEnabled ? (
-            <button
-              type="button"
-              disabled={processing}
-              onClick={() =>
-                handleRazorpayCheckout({
-                  amount: Number(rechargeAmount) || 1299,
-                  description: `Wallet Recharge for ${tenant?.labName || 'Lab'}`
-                })
-              }
-              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-2 cursor-pointer"
-            >
-              {processing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
-              <span>Instant Pay ₹{rechargeAmount} via Razorpay</span>
-            </button>
+          {activeQr ? (
+            <div className="rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-50/70 to-white p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center space-x-2">
+                  <div className="bg-indigo-600 text-white p-1.5 rounded-lg">
+                    <QrCode className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-extrabold text-slate-900">
+                      Scan &amp; Pay ₹{activeQr.amountRupees.toLocaleString('en-IN')} via Razorpay UPI QR
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      {activeQr.businessName} • {activeQr.planCode ? `Activates ${activeQr.planCode}` : 'Instant Wallet Credit'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center space-x-1.5">
+                  <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-mono font-bold">
+                    {formatQrCountdown(qrRemainingSec)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveQr(null)}
+                    className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                    title="Close UPI QR"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-center bg-white border border-slate-200 rounded-xl p-4 shadow-inner">
+                <img
+                  src={activeQr.imageUrl}
+                  alt="Razorpay Dynamic UPI QR Code"
+                  className="w-52 h-52 sm:w-56 sm:h-56 object-contain rounded-lg"
+                />
+                <div className="mt-2.5 flex items-center space-x-1.5 text-[11px] font-semibold text-slate-600">
+                  <Smartphone className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>GPay • PhonePe • Paytm • BHIM UPI</span>
+                </div>
+                <div className="mt-1.5 flex items-center space-x-1.5 text-[11px] font-bold text-emerald-700">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                  <span>Auto-verifying Razorpay payment — no UTR entry needed</span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={qrChecking}
+                  onClick={() => checkQrPaymentStatus(activeQr.qrId, false)}
+                  className="flex-1 py-2 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 cursor-pointer"
+                >
+                  {qrChecking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                  <span>Check Payment Status</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={processing}
+                  onClick={() =>
+                    handleRazorpayCheckout({
+                      amount: activeQr.planCode ? undefined : activeQr.amountRupees,
+                      planCode: activeQr.planCode || undefined,
+                      description: activeQr.planCode ? `PLMS ${activeQr.planCode}` : `Wallet Recharge for ${tenant?.labName || 'Lab'}`
+                    })
+                  }
+                  className="py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 cursor-pointer"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  <span>Open Razorpay Popup</span>
+                </button>
+              </div>
+            </div>
+          ) : razorpayEnabled ? (
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                disabled={processing || qrGenerating}
+                onClick={() =>
+                  handleRazorpayCheckout({
+                    amount: Number(rechargeAmount) || 1299,
+                    description: `Wallet Recharge for ${tenant?.labName || 'Lab'}`
+                  })
+                }
+                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-2 shadow-sm cursor-pointer"
+              >
+                {processing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
+                <span>Pay ₹{rechargeAmount || '1299'} via Razorpay (UPI QR / Apps / Card)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={processing || qrGenerating}
+                onClick={() =>
+                  handleGenerateUpiQr({
+                    amount: Number(rechargeAmount) || 1299
+                  })
+                }
+                className="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold flex items-center justify-center space-x-2 cursor-pointer"
+              >
+                {qrGenerating ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}
+                <span>Generate Scannable Razorpay UPI QR Code (₹{rechargeAmount || '1299'})</span>
+              </button>
+
+              <p className="text-[11px] text-slate-500 flex items-center space-x-1.5 pt-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                <span>Scan UPI QR or pay via Razorpay Checkout — Lab Wallet credits automatically without manual UTR.</span>
+              </p>
+            </div>
           ) : (
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600">
-              To enable instant 1-click Razorpay Checkout, set <code className="font-mono text-blue-700">RAZORPAY_KEY_ID</code> &amp;{' '}
-              <code className="font-mono text-blue-700">RAZORPAY_KEY_SECRET</code> on the backend server. Meanwhile, submit UPI UTR below or ask Super Admin to credit!
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2.5">
+              <div className="flex items-start space-x-2.5">
+                <QrCode className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-xs font-extrabold text-amber-950">
+                    Razorpay UPI QR Gateway Activation Required
+                  </p>
+                  <p className="text-[11px] text-amber-900 leading-relaxed">
+                    Manual UTR entry hata diya gaya hai. Instant Razorpay Checkout aur live scannable UPI QR Code chalu karne ke liye SaaS Super Admin panel → <span className="font-bold">Razorpay Setup</span> me apna <code className="font-mono bg-white/80 px-1 rounded">Key ID</code> aur <code className="font-mono bg-white/80 px-1 rounded">Key Secret</code> save karein.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled
+                  className="py-2.5 px-3 bg-slate-200 text-slate-500 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 cursor-not-allowed"
+                >
+                  <CreditCard className="h-4 w-4" />
+                  <span>Pay via Razorpay</span>
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  className="py-2.5 px-3 bg-slate-200 text-slate-500 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 cursor-not-allowed"
+                >
+                  <QrCode className="h-4 w-4" />
+                  <span>Razorpay UPI QR Code</span>
+                </button>
+              </div>
             </div>
           )}
-
-          {/* Manual UPI / UTR Submission */}
-          <form onSubmit={handleManualUpiSubmit} className="pt-2 border-t space-y-2.5">
-            <p className="text-xs font-bold text-slate-700">
-              Manual UPI Payment? Pay to <span className="font-mono text-blue-700">{upiReceiverHint}</span> &amp; enter UTR:
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                required
-                value={utrNumber}
-                onChange={(e) => setUtrNumber(e.target.value)}
-                placeholder="Enter 12-digit UPI UTR / Ref No."
-                className="flex-1 px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono"
-              />
-              <button
-                type="submit"
-                disabled={processing}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer shrink-0"
-              >
-                Submit UTR for Approval
-              </button>
-            </div>
-          </form>
         </div>
 
         {/* WALLET PASSBOOK LEDGER */}
