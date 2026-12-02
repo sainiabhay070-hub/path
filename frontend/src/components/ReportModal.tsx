@@ -17,20 +17,11 @@ interface ReportModalProps {
   };
 }
 
-export default function ReportModal({ isOpen, onClose, order, labSettings }: ReportModalProps) {
+export default function ReportModal({ isOpen, onClose, order }: ReportModalProps) {
   const printRef = useRef<HTMLDivElement>(null);
 
   if (!isOpen || !order) return null;
 
-  const labName = labSettings?.labName || 'City Care Pathology & Diagnostics';
-  const labLicense = labSettings?.licenseNo || 'NABL-2026-908';
-  const labPhone = labSettings?.phone || '9876543210';
-  const labEmail = labSettings?.email || 'central@citypathlab.com';
-  const labAddress = labSettings?.address || 'Sector 14, Main Diagnostic Hub, Delhi - 110001';
-  const rawLogo = labSettings?.logoUrl || '';
-  const safeLogoUrl = /^(data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+|https?:\/\/[^\s"'<>]+)$/i.test(rawLogo)
-    ? rawLogo
-    : '';
   const pathologistName = order.approvedByName || 'Chief Consultant Pathologist';
 
   const isApproved = order.status === 'APPROVED' || order.status === 'COMPLETED';
@@ -65,7 +56,7 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
   const sampleTime = order.time ? `Today, ${order.time}` : 'Today, Recorded';
   const reportTime = isApproved ? 'Approved & Released' : 'Pending Verification';
 
-  // 🖨️ Method 1: Print Dialog (Save as PDF)
+  // 🖨️ Method 1: Print Dialog (Save as PDF — Letterhead-Ready, Data Starts Immediately)
   const handlePrint = () => {
     const printContent = printRef.current;
     if (!printContent) return;
@@ -76,11 +67,6 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
       return;
     }
 
-    const safeLabName = escapeHtml(labName);
-    const safeLabLicense = escapeHtml(labLicense);
-    const safeLabPhone = escapeHtml(labPhone);
-    const safeLabEmail = escapeHtml(labEmail);
-    const safeLabAddress = escapeHtml(labAddress);
     const safePathologist = escapeHtml(pathologistName);
     const safeId = escapeHtml(order.id);
     const safePatient = escapeHtml(order.patient);
@@ -109,10 +95,6 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
           <style>
             @page { size: A4 portrait; margin: 12mm; }
             body { font-family: system-ui, -apple-system, sans-serif; color: #1e293b; margin: 0; padding: 15px; font-size: 11px; line-height: 1.35; }
-            .header-bar { border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; }
-            .lab-title { font-size: 18px; font-weight: 900; text-transform: uppercase; margin: 0; color: #0f172a; }
-            .lab-sub { font-size: 10px; color: #2563eb; font-weight: 600; margin: 2px 0; }
-            .lab-contact { font-size: 9px; color: #64748b; margin: 0; }
             .demo-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 10px; }
             .demo-label { font-size: 8px; text-transform: uppercase; color: #64748b; font-weight: bold; }
             .demo-val { font-weight: bold; color: #0f172a; }
@@ -131,22 +113,6 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
           </style>
         </head>
         <body>
-          <div class="header-bar">
-            <div style="display:flex; align-items:center; gap:10px;">
-              ${safeLogoUrl ? `<img src="${escapeHtml(safeLogoUrl)}" style="max-height:48px; max-width:90px; object-fit:contain;" />` : ''}
-              <div>
-                <h1 class="lab-title">${safeLabName}</h1>
-                <p class="lab-sub">ISO 15189:2022 & NABL Accredited Medical Laboratory</p>
-                <p class="lab-contact">${safeLabAddress} | Phone: ${safeLabPhone} | Email: ${safeLabEmail}</p>
-              </div>
-            </div>
-            <div style="text-align: right;">
-              <div style="border: 1px solid #cbd5e1; padding: 4px 6px; border-radius: 4px; font-size: 9px;">
-                <strong>NABL Certificate</strong><br/>${safeLabLicense}
-              </div>
-            </div>
-          </div>
-
           <div class="demo-box">
             <div><span class="demo-label">Patient Name</span><span class="demo-val">${safePatient}</span></div>
             <div><span class="demo-label">UHID / ID</span><span class="demo-val">${safeUhid}</span></div>
@@ -230,11 +196,8 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
     }, 250);
   };
 
-  // 💾 Method 2: Direct File Download (XSS-Sanitized + Strict CSP)
+  // 💾 Method 2: Direct File Download (XSS-Sanitized + Strict CSP, Letterhead-Ready)
   const handleDownloadDirectFile = () => {
-    const safeLabName = escapeHtml(labName);
-    const safeLabPhone = escapeHtml(labPhone);
-    const safeLabAddress = escapeHtml(labAddress);
     const safePathologist = escapeHtml(pathologistName);
     const safeId = escapeHtml(order.id);
     const safePatient = escapeHtml(order.patient);
@@ -252,7 +215,6 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
           <title>Medical_Report_${safeId}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 30px; color: #1e293b; max-width: 800px; margin: auto; }
-            .header { border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px; }
             .box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; margin-bottom: 16px; font-size: 12px; }
             table { width: 100%; border-collapse: collapse; margin: 12px 0; }
             th, td { padding: 6px 10px; border-bottom: 1px solid #e2e8f0; font-size: 11px; text-align: left; }
@@ -261,11 +223,6 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
           </style>
         </head>
         <body>
-          <div class="header">
-            <h1 style="margin:0; text-transform:uppercase; font-size:20px;">${safeLabName}</h1>
-            <p style="margin:3px 0; color:#2563eb; font-weight:bold; font-size:11px;">ISO 15189:2022 & NABL Accredited Laboratory</p>
-            <p style="margin:0; font-size:10px; color:#64748b;">${safeLabAddress} | Phone: ${safeLabPhone}</p>
-          </div>
           <div class="box">
             <strong>Patient:</strong> ${safePatient} | <strong>UHID:</strong> ${safeUhid} | <strong>Order ID:</strong> ${safeId} | <strong>Barcode:</strong> ${safeBarcode}
           </div>
@@ -382,37 +339,7 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
               </div>
             )}
 
-            {/* A. LABORATORY LETTERHEAD */}
-            <div className="border-b-2 border-slate-900 pb-3 mb-4">
-              <div className="flex flex-wrap justify-between items-start gap-3">
-                <div className="flex items-center space-x-3 min-w-0">
-                  {safeLogoUrl && (
-                    <img src={safeLogoUrl} alt={labName} className="h-12 w-12 object-contain rounded border border-slate-200 p-0.5 bg-white shrink-0" />
-                  )}
-                  <div className="min-w-0">
-                    <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight uppercase break-words">
-                      {labName}
-                    </h1>
-                    <p className="text-[10px] sm:text-xs font-semibold text-blue-600 mt-0.5">
-                      ISO 15189:2022 & NABL Accredited Medical Laboratory
-                    </p>
-                    <p className="text-[9px] sm:text-[10px] text-slate-500 mt-0.5 max-w-sm break-words">
-                      {labAddress}
-                      <br />Phone: {labPhone} | Email: {labEmail}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <div className="inline-block border border-slate-300 rounded p-1.5 bg-slate-50 text-center">
-                    <span className="block text-[8px] font-bold uppercase text-slate-500">NABL Certificate</span>
-                    <span className="font-mono text-[10px] font-bold text-slate-800">{labLicense}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* B. PATIENT & SAMPLE DEMOGRAPHICS */}
+            {/* PATIENT & SAMPLE DEMOGRAPHICS */}
             <div className="bg-slate-50 rounded-lg p-3 border border-slate-200 mb-4 text-[10px] sm:text-xs">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div>
@@ -451,14 +378,14 @@ export default function ReportModal({ isOpen, onClose, order, labSettings }: Rep
             </div>
 
             {/* C. TEST TITLE */}
-            <div className="bg-slate-900 text-white px-3 py-1.5 rounded font-bold text-[10px] sm:text-xs uppercase tracking-wider mb-3 flex flex-wrap justify-between items-center gap-2">
-              <span className="break-words">{deptInfo.department} — {order.tests || 'COMPLETE BLOOD COUNT (CBC)'}</span>
-              <span className="text-[9px] text-slate-300 font-normal shrink-0">{deptInfo.method}</span>
+            <div className="bg-slate-900 text-white px-3 py-1.5 rounded font-bold text-[10px] sm:text-xs uppercase tracking-wider mb-3 flex flex-wrap justify-between items-center gap-1.5">
+              <span className="break-words min-w-0">{deptInfo.department} — {order.tests || 'COMPLETE BLOOD COUNT (CBC)'}</span>
+              <span className="text-[9px] text-slate-300 font-normal break-words min-w-0">{deptInfo.method}</span>
             </div>
 
             {/* D. PARAMETERS TABLE */}
-            <div className="overflow-x-auto mb-4">
-            <table className="w-full min-w-[480px] text-left text-[11px]">
+            <div className="w-full overflow-x-auto mb-4">
+            <table className={`w-full text-left text-[11px] ${testResults.length > 0 ? 'min-w-[460px]' : ''}`}>
               <thead className="border-b-2 border-slate-300 text-[9px] uppercase font-bold text-slate-500">
                 <tr>
                   <th className="py-1.5">Test Parameter</th>
