@@ -257,7 +257,7 @@ class SaasService {
         platformTenant = await prisma.tenant.create({
           data: {
             labCode: 'PLATFORM',
-            labName: 'PLMS SaaS Platform Control',
+            labName: 'PathoCare Control Platform',
             email: 'platform@plms-saas.com',
             phone: '9999999999',
             isPlatformTenant: true,
@@ -278,7 +278,7 @@ class SaasService {
         const superUser = await prisma.user.create({
           data: {
             tenantId: platformTenant.id,
-            name: 'SaaS Super Admin',
+            name: 'Super Admin',
             email: SUPER_ADMIN_EMAIL,
             passwordHash: hashPassword(SUPER_ADMIN_PASSWORD),
             role: 'SUPER_ADMIN',
@@ -286,7 +286,12 @@ class SaasService {
           }
         });
         await employeeMetaService.getOrCreateProfile(superUser);
-        console.log(`👑 SaaS Super Admin provisioned (${SUPER_ADMIN_EMAIL})`);
+        console.log(`👑 Super Admin provisioned (${SUPER_ADMIN_EMAIL})`);
+      } else if (existingSuperAdmin.name === 'SaaS Super Admin') {
+        await prisma.user.update({
+          where: { id: existingSuperAdmin.id },
+          data: { name: 'Super Admin' }
+        });
       }
 
       this.bootstrapped = true;
@@ -347,7 +352,14 @@ class SaasService {
       }
     });
 
-    const [pendingRecharges, subByTenant, creditByTenant, billingByTenant] = await Promise.all([
+    const [
+      pendingRecharges,
+      directSubByTenant,
+      walletSubByTenant,
+      creditByTenant,
+      adminDebitByTenant,
+      billingByTenant
+    ] = await Promise.all([
       prisma.walletTransaction.findMany({
         where: { status: 'PENDING', type: 'CREDIT_UPI_MANUAL' },
         include: { tenant: { select: { id: true, labCode: true, labName: true, email: true } } },
@@ -355,6 +367,13 @@ class SaasService {
       }),
       prisma.subscriptionLog.groupBy({
         by: ['tenantId'],
+        where: { paymentSource: 'RAZORPAY' },
+        _sum: { price: true },
+        _count: { id: true }
+      }),
+      prisma.subscriptionLog.groupBy({
+        by: ['tenantId'],
+        where: { paymentSource: 'WALLET' },
         _sum: { price: true },
         _count: { id: true }
       }),
@@ -363,22 +382,38 @@ class SaasService {
         where: { status: 'COMPLETED', type: { startsWith: 'CREDIT' } },
         _sum: { amount: true }
       }),
+      prisma.walletTransaction.groupBy({
+        by: ['tenantId'],
+        where: { status: 'COMPLETED', type: 'DEBIT_ADMIN' },
+        _sum: { amount: true }
+      }),
       prisma.testOrder.groupBy({
         by: ['tenantId'],
         _sum: { totalAmount: true }
       })
     ]);
 
-    const subMap = new Map(subByTenant.map((r) => [r.tenantId, { sum: Math.round(r._sum.price || 0), count: r._count.id }]));
+    const directSubMap = new Map(
+      directSubByTenant.map((r) => [r.tenantId, { sum: Math.round(r._sum.price || 0), count: r._count.id }])
+    );
+    const walletSubMap = new Map(
+      walletSubByTenant.map((r) => [r.tenantId, { sum: Math.round(r._sum.price || 0), count: r._count.id }])
+    );
     const creditMap = new Map(creditByTenant.map((r) => [r.tenantId, Math.round(r._sum.amount || 0)]));
+    const adminDebitMap = new Map(adminDebitByTenant.map((r) => [r.tenantId, Math.round(r._sum.amount || 0)]));
     const billingMap = new Map(billingByTenant.map((r) => [r.tenantId, Math.round(r._sum.totalAmount || 0)]));
 
     const formattedLabs = labs.map((l) => {
       const summary = formatTenantSummary(l);
-      const subInfo = subMap.get(l.id) || { sum: 0, count: 0 };
-      const walletCredits = Math.max(creditMap.get(l.id) || 0, Math.round(l.walletBalance || 0));
+      const directInfo = directSubMap.get(l.id) || { sum: 0, count: 0 };
+      const walletSubInfo = walletSubMap.get(l.id) || { sum: 0, count: 0 };
+      const directPlanRevenue = directInfo.sum;
+      const walletPlanRevenue = walletSubInfo.sum;
+      const planRevenue = directPlanRevenue + walletPlanRevenue;
+      const walletCredits = Math.max(0, (creditMap.get(l.id) || 0) - (adminDebitMap.get(l.id) || 0));
       const labPatientBilling = billingMap.get(l.id) || 0;
-      const planRevenue = subInfo.sum;
+      const totalReceived = directPlanRevenue + walletCredits;
+
       return {
         ...summary,
         owner: l.users[0] || null,
@@ -389,15 +424,18 @@ class SaasService {
           tests: l._count.labTestCatalog
         },
         revenue: {
+          directPlanRevenue,
+          walletPlanRevenue,
           planRevenue,
           walletCredits,
-          totalReceived: Math.max(planRevenue, walletCredits),
-          planRenewalsCount: subInfo.count,
+          totalReceived,
+          planRenewalsCount: directInfo.count + walletSubInfo.count,
           labPatientBilling
         }
       };
     });
 
+    const totalDirectPlanRevenue = formattedLabs.reduce((s, l) => s + l.revenue.directPlanRevenue, 0);
     const totalSubscriptionRevenue = formattedLabs.reduce((s, l) => s + l.revenue.planRevenue, 0);
     const totalWalletCredits = formattedLabs.reduce((s, l) => s + l.revenue.walletCredits, 0);
     const totalCashCollected = formattedLabs.reduce((s, l) => s + l.revenue.totalReceived, 0);
@@ -412,6 +450,7 @@ class SaasService {
         expiringSoonCount,
         expiredOrSuspendedLabs: formattedLabs.filter((l) => l.subscriptionStatus !== 'ACTIVE').length,
         totalWalletLiability: Math.round(labs.reduce((s, l) => s + (l.walletBalance || 0), 0)),
+        totalDirectPlanRevenue,
         totalWalletCredits,
         totalSubscriptionRevenue,
         totalCashCollected,
@@ -605,7 +644,7 @@ class SaasService {
       return {
         keyId: dbKeyId,
         keySecret: dbKeySecret,
-        businessName: dbCfg?.businessName?.trim() || 'PLMS Pathology SaaS',
+        businessName: dbCfg?.businessName?.trim() || 'PathoCare Diagnostics',
         source: 'DATABASE' as const,
         updatedAt: dbCfg?.updatedAt || null,
         updatedBy: dbCfg?.updatedBy || null
@@ -618,7 +657,7 @@ class SaasService {
       return {
         keyId: envKeyId,
         keySecret: envKeySecret,
-        businessName: process.env.RAZORPAY_BUSINESS_NAME?.trim() || dbCfg?.businessName?.trim() || 'PLMS Pathology SaaS',
+        businessName: process.env.RAZORPAY_BUSINESS_NAME?.trim() || dbCfg?.businessName?.trim() || 'PathoCare Diagnostics',
         source: 'ENV' as const,
         updatedAt: null,
         updatedBy: null
@@ -628,7 +667,7 @@ class SaasService {
     return {
       keyId: '',
       keySecret: '',
-      businessName: dbCfg?.businessName?.trim() || 'PLMS Pathology SaaS',
+      businessName: dbCfg?.businessName?.trim() || 'PathoCare Diagnostics',
       source: 'NONE' as const,
       updatedAt: null,
       updatedBy: null
@@ -669,7 +708,7 @@ class SaasService {
   ) {
     const keyId = keyIdInput.trim();
     const keySecret = keySecretInput.trim();
-    const businessName = businessNameInput.trim() || 'PLMS Pathology SaaS';
+    const businessName = businessNameInput.trim() || 'PathoCare Diagnostics';
 
     if (!/^rzp_(test|live)_[A-Za-z0-9]{8,}$/.test(keyId)) {
       throw new Error('Invalid Razorpay Key ID format. Expected rzp_test_... or rzp_live_...');
@@ -733,7 +772,7 @@ class SaasService {
   public async createRazorpayOrder(tenant: any, amountInRupees: number, receiptTag: string, notes: Record<string, string>) {
     const creds = await this.getRazorpayCredentials();
     if (!creds.keyId || !creds.keySecret) {
-      throw new Error('Razorpay API keys are not configured yet. Please add Razorpay Key ID & Secret in SaaS Super Admin -> Razorpay Setup.');
+      throw new Error('Razorpay API keys are not configured yet. Please add Razorpay Key ID & Secret in Super Admin -> Razorpay Setup.');
     }
 
     const amountPaise = Math.round(amountInRupees * 100);
@@ -788,7 +827,7 @@ class SaasService {
   ) {
     const creds = await this.getRazorpayCredentials();
     if (!creds.keyId || !creds.keySecret) {
-      throw new Error('Razorpay API keys are not configured yet. Please add Razorpay Key ID & Secret in SaaS Super Admin -> Razorpay Setup.');
+      throw new Error('Razorpay API keys are not configured yet. Please add Razorpay Key ID & Secret in Super Admin -> Razorpay Setup.');
     }
 
     let finalAmount = amountInRupees;
@@ -1113,7 +1152,7 @@ class SaasService {
 
       const now = new Date();
       const baseDate =
-        tenant.planExpiresAt && new Date(tenant.planExpiresAt).getTime() > now.getTime()
+        plan.code !== 'TRIAL' && tenant.planExpiresAt && new Date(tenant.planExpiresAt).getTime() > now.getTime()
           ? new Date(tenant.planExpiresAt)
           : now;
       const newExpiresAt = new Date(baseDate.getTime() + plan.durationDays * 24 * 60 * 60 * 1000);
@@ -1194,7 +1233,7 @@ class SaasService {
 
       const now = new Date();
       const baseDate =
-        tenant.planExpiresAt && new Date(tenant.planExpiresAt).getTime() > now.getTime()
+        plan.code !== 'TRIAL' && tenant.planExpiresAt && new Date(tenant.planExpiresAt).getTime() > now.getTime()
           ? new Date(tenant.planExpiresAt)
           : now;
       const newExpiresAt = new Date(baseDate.getTime() + plan.durationDays * 24 * 60 * 60 * 1000);

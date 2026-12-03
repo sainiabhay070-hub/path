@@ -47,7 +47,7 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
   const [subscriptions, setSubscriptions] = useState<any[]>([]);
   const [razorpayEnabled, setRazorpayEnabled] = useState(false);
   const [razorpayMode, setRazorpayMode] = useState<'LIVE' | 'TEST' | null>(null);
-  const [razorpayBusinessName, setRazorpayBusinessName] = useState('PLMS Pathology SaaS');
+  const [razorpayBusinessName, setRazorpayBusinessName] = useState('PathoCare Diagnostics');
 
   const [rechargeAmount, setRechargeAmount] = useState('1299');
   const [processing, setProcessing] = useState(false);
@@ -168,7 +168,7 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
         key: keyId,
         amount: amountPaise,
         currency: 'INR',
-        name: razorpayBusinessName || 'PLMS Pathology SaaS',
+        name: razorpayBusinessName || 'PathoCare Diagnostics',
         description: opts.description,
         order_id: orderId,
         config: {
@@ -275,7 +275,7 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-10 flex flex-col items-center justify-center space-y-3 text-slate-500">
         <Loader2 className="h-7 w-7 animate-spin text-blue-600" />
-        <p className="text-xs font-bold">Loading Lab Wallet &amp; SaaS Subscription Plans...</p>
+        <p className="text-xs font-bold">Loading Lab Wallet &amp; Subscription Plans...</p>
       </div>
     );
   }
@@ -298,7 +298,7 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
             </span>
           </div>
           <h3 className="text-lg sm:text-xl font-bold tracking-tight pt-1">
-            Lab Wallet &amp; SaaS Premium Subscriptions
+            Lab Wallet &amp; Premium Subscriptions
           </h3>
           <p className="text-xs text-slate-300">
             Recharge your Lab Wallet via Razorpay or UPI and activate 3M (₹1,299), 6M (₹2,199), or 12M (₹4,199) plans anytime.
@@ -343,7 +343,7 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
       <div>
         <h4 className="font-bold text-slate-800 text-sm mb-3 flex items-center space-x-2">
           <Crown className="h-4 w-4 text-amber-500" />
-          <span>Choose SaaS Premium Plan (Extend Validity Instantly)</span>
+          <span>Choose Premium Plan (Extend Validity Instantly)</span>
         </h4>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {paidPlans.map((plan) => {
@@ -578,7 +578,7 @@ export default function LabWalletPlansView({ onTenantUpdated }: LabWalletPlansVi
                     Razorpay UPI QR Gateway Activation Required
                   </p>
                   <p className="text-[11px] text-amber-900 leading-relaxed">
-                    Manual UTR entry hata diya gaya hai. Instant Razorpay Checkout aur live scannable UPI QR Code chalu karne ke liye SaaS Super Admin panel → <span className="font-bold">Razorpay Setup</span> me apna <code className="font-mono bg-white/80 px-1 rounded">Key ID</code> aur <code className="font-mono bg-white/80 px-1 rounded">Key Secret</code> save karein.
+                    Manual UTR entry hata diya gaya hai. Instant Razorpay Checkout aur live scannable UPI QR Code chalu karne ke liye Super Admin panel → <span className="font-bold">Razorpay Setup</span> me apna <code className="font-mono bg-white/80 px-1 rounded">Key ID</code> aur <code className="font-mono bg-white/80 px-1 rounded">Key Secret</code> save karein.
                   </p>
                 </div>
               </div>

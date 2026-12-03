@@ -463,7 +463,7 @@ export default function App() {
               )}
               <div className="min-w-0">
                 <h1 className="font-bold text-base tracking-wide text-white truncate">
-                  {currentUser.role === 'SUPER_ADMIN' ? 'PathoCare SaaS' : labSettings.labName}
+                  {currentUser.role === 'SUPER_ADMIN' ? 'PathoCare' : labSettings.labName}
                 </h1>
                 <p className="text-[11px] text-blue-400 font-medium truncate">
                   {currentUser.role === 'SUPER_ADMIN' ? 'Super Admin Platform' : `${labSettings.labCode} • Cloud LIMS`}
@@ -481,7 +481,7 @@ export default function App() {
 
           <nav className="p-3 space-y-1.5 flex-1 overflow-y-auto">
             {[
-              { id: 'super-admin', label: 'SaaS Super Admin', icon: Crown },
+              { id: 'super-admin', label: 'Super Admin', icon: Crown },
               { id: 'super-admin-labs', label: 'Labs', icon: Building2 },
               { id: 'dashboard', label: "Today's Desk", icon: Activity },
               { id: 'patients', label: 'Patients List', icon: Users },
@@ -528,7 +528,7 @@ export default function App() {
             <Building2 className="h-8 w-8 text-slate-400 shrink-0" />
             <div className="overflow-hidden min-w-0">
               <p className="text-xs font-semibold text-white truncate">
-                {currentUser.role === 'SUPER_ADMIN' ? 'PLMS Multi-Lab SaaS' : (labSettings.labName || 'Pathology Lab')}
+                {currentUser.role === 'SUPER_ADMIN' ? 'Multi-Lab Platform' : (labSettings.labName || 'Pathology Lab')}
               </p>
               <p className="text-[10px] text-emerald-400 font-medium truncate">
                 {currentUser.role === 'SUPER_ADMIN'
@@ -555,7 +555,7 @@ export default function App() {
             </button>
             <h2 className="text-sm sm:text-base lg:text-lg font-bold text-slate-800 capitalize truncate">
               {selectedOrderForEntry ? 'Enter Test Values' : (
-                activeTab === 'super-admin' ? 'SaaS Super Admin Console' :
+                activeTab === 'super-admin' ? 'Super Admin Console' :
                 activeTab === 'super-admin-labs' ? 'Labs, Subscriptions & Revenue' :
                 activeTab === 'dashboard' ? "Today's Lab Desk" :
                 activeTab === 'patients' ? 'Registered Patients' :
@@ -691,7 +691,7 @@ export default function App() {
                 <div>
                   <p className="text-xs sm:text-sm font-bold">
                     {labSettings.subscriptionStatus === 'SUSPENDED'
-                      ? 'Laboratory Workspace Suspended by SaaS Super Admin'
+                      ? 'Laboratory Workspace Suspended by Super Admin'
                       : 'Your Laboratory Premium Plan Has Expired'}
                   </p>
                   <p className="text-[11px] text-rose-700">

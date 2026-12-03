@@ -198,7 +198,7 @@ async function getOrCreateDefaultStaffUsers(tenantId: string) {
 app.get('/', (req: Request, res: Response) => {
   res.json({
     status: 'ONLINE',
-    service: 'City Care Pathology — PLMS SaaS API',
+    service: 'City Care Pathology — PLMS Cloud API',
     healthEndpoint: '/api/health'
   });
 });
@@ -2158,7 +2158,7 @@ app.post('/api/super-admin/razorpay-config', requireActiveAuth, requireRole(['SU
     const config = await saasService.saveRazorpayCredentials(
       sanitizeString(keyId || '', 80),
       sanitizeString(keySecret || '', 120),
-      sanitizeString(businessName || 'PLMS Pathology SaaS', 80),
+      sanitizeString(businessName || 'PathoCare Diagnostics', 80),
       req.user!.email
     );
     res.json({

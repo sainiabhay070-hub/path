@@ -151,7 +151,7 @@ export function getRoleTheme(role: string): {
       };
     case 'SUPER_ADMIN':
       return {
-        label: 'SaaS Super Admin',
+        label: 'Super Admin',
         title: 'Platform Owner & Multi-Lab Director',
         color: 'bg-indigo-700',
         badge: 'bg-indigo-50 text-indigo-800 border-indigo-200',
@@ -187,11 +187,15 @@ export function getRoleTheme(role: string): {
 
 export function mapEmployeeToUser(emp: any, customTitle?: string): StaffUser {
   const theme = getRoleTheme(emp.role);
+  const cleanName =
+    emp.role === 'SUPER_ADMIN' && typeof emp.name === 'string' && /saas/i.test(emp.name)
+      ? 'Super Admin'
+      : emp.name;
   return {
     id: emp.id,
     tenantId: emp.tenantId || null,
     tenant: emp.tenant || undefined,
-    name: emp.name,
+    name: cleanName,
     role: emp.role,
     email: emp.email,
     title: emp.designation || customTitle || theme.title,

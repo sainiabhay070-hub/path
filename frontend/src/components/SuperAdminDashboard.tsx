@@ -55,6 +55,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
     expiringSoonCount: 0,
     expiredOrSuspendedLabs: 0,
     totalWalletLiability: 0,
+    totalDirectPlanRevenue: 0,
     totalWalletCredits: 0,
     totalSubscriptionRevenue: 0,
     totalCashCollected: 0,
@@ -116,12 +117,12 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
     maskedKeyId: null,
     mode: null,
     source: 'NONE',
-    businessName: 'PLMS Pathology SaaS'
+    businessName: 'PathoCare Diagnostics'
   });
   const [showRzpModal, setShowRzpModal] = useState(false);
   const [rzpKeyId, setRzpKeyId] = useState('');
   const [rzpKeySecret, setRzpKeySecret] = useState('');
-  const [rzpBusinessName, setRzpBusinessName] = useState('PLMS Pathology SaaS');
+  const [rzpBusinessName, setRzpBusinessName] = useState('PathoCare Diagnostics');
   const [showRzpSecret, setShowRzpSecret] = useState(false);
   const [isSavingRzp, setIsSavingRzp] = useState(false);
   const [rzpModalError, setRzpModalError] = useState('');
@@ -138,10 +139,10 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
       if (res.data?.platformStats) setStats(res.data.platformStats);
       if (res.data?.razorpayConfig) {
         setRazorpayConfig(res.data.razorpayConfig);
-        setRzpBusinessName(res.data.razorpayConfig.businessName || 'PLMS Pathology SaaS');
+        setRzpBusinessName(res.data.razorpayConfig.businessName || 'PathoCare Diagnostics');
       }
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.error || 'Failed to load SaaS Super Admin console.');
+      setErrorMsg(err?.response?.data?.error || 'Failed to load Super Admin console.');
     } finally {
       setLoading(false);
     }
@@ -296,7 +297,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
     setRzpModalError('');
     setRzpKeyId(razorpayConfig.keyId || '');
     setRzpKeySecret('');
-    setRzpBusinessName(razorpayConfig.businessName || 'PLMS Pathology SaaS');
+    setRzpBusinessName(razorpayConfig.businessName || 'PathoCare Diagnostics');
     setShowRzpModal(true);
   };
 
@@ -409,18 +410,18 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
               <span>Platform Super Admin</span>
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-              {viewMode === 'labs' ? 'All Labs • Plans & Revenue' : 'Multi-Tenant SaaS Overview'}
+              {viewMode === 'labs' ? 'All Labs • Plans & Revenue' : 'Multi-Lab Control Overview'}
             </span>
           </div>
           <h3 className="text-lg sm:text-xl font-bold tracking-tight pt-1">
             {viewMode === 'labs'
               ? `Provisioned Labs List (${labs.length} Labs) — Premium & Revenue Tracker`
-              : 'SaaS Pathology Control Center (Lab 1 → Lab N)'}
+              : 'Pathology Lab Control Center (Lab 1 → Lab N)'}
           </h3>
           <p className="text-xs text-slate-300">
             {viewMode === 'labs'
-              ? 'Har Lab ka active Premium plan, expire hone mein bache din (days left), aur us Lab se mila total SaaS revenue track & manage karein.'
-              : 'Add customer Labs, set custom Logo & Blood/Sample Tests, manage Subscription Plans (₹1,299 / ₹2,199 / ₹4,199), approve Wallet recharges & track Revenue.'}
+              ? 'Har Lab ka active Premium plan, expire hone mein bache din (days left), aur us Lab se mila total revenue track & manage karein.'
+              : 'Add customer Labs, set custom Logo & Blood/Sample Tests, manage Subscription Plans (₹1,299 / ₹2,199 / ₹4,199), configure Wallet credits & track Revenue.'}
           </p>
         </div>
 
@@ -490,7 +491,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
       {/* KPI STRIP */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-xs text-slate-500 font-semibold">Total SaaS Labs</p>
+          <p className="text-xs text-slate-500 font-semibold">Total Labs</p>
           <h4 className="text-2xl font-extrabold text-slate-800 mt-1">{stats.totalLabs}</h4>
           <p className="text-[11px] text-emerald-600 font-medium mt-1">
             {stats.activeLabs} Active • {stats.expiringSoonCount} Expiring (≤7d) • {stats.expiredOrSuspendedLabs} Expired
@@ -500,7 +501,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
           <p className="text-xs text-slate-500 font-semibold">Total Revenue Collected</p>
           <h4 className="text-2xl font-extrabold text-blue-600 mt-1">₹{(stats.totalCashCollected || 0).toLocaleString('en-IN')}</h4>
           <p className="text-[11px] text-slate-500 mt-1">
-            Plans Paid: ₹{stats.totalSubscriptionRevenue.toLocaleString('en-IN')} • Wallet Credits: ₹{(stats.totalWalletCredits || 0).toLocaleString('en-IN')}
+            Direct Plans: ₹{(stats.totalDirectPlanRevenue || 0).toLocaleString('en-IN')} • Wallet Top-Ups: ₹{(stats.totalWalletCredits || 0).toLocaleString('en-IN')}
           </p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
@@ -603,7 +604,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
           {loading && labs.length === 0 ? (
             <div className="p-10 text-center text-xs font-semibold text-slate-500 flex flex-col items-center space-y-2">
               <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
-              <span>Loading SaaS Overview...</span>
+              <span>Loading Platform Overview...</span>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -649,18 +650,18 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                       <td className="py-3 px-4">
                         <p className="font-extrabold text-emerald-700">₹{(lab.revenue?.totalReceived || 0).toLocaleString('en-IN')}</p>
                         <p className="text-[10px] text-slate-400">
-                          Plans: ₹{lab.revenue?.planRevenue || 0} • Wallet TopUp: ₹{lab.revenue?.walletCredits || 0}
+                          Direct Plans: ₹{(lab.revenue?.directPlanRevenue || 0).toLocaleString('en-IN')} • Wallet Top-Up: ₹{(lab.revenue?.walletCredits || 0).toLocaleString('en-IN')}
                         </p>
                       </td>
                       <td className="py-3 px-4 font-bold text-purple-700">
                         ₹{(lab.walletBalance || 0).toLocaleString('en-IN')}
                       </td>
-                      <td className="py-3 px-4 text-right">
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
                         {onOpenLabsList && (
                           <button
                             type="button"
                             onClick={onOpenLabsList}
-                            className="text-blue-600 hover:underline font-bold cursor-pointer"
+                            className="text-blue-600 hover:underline font-bold cursor-pointer whitespace-nowrap"
                           >
                             Manage →
                           </button>
@@ -682,7 +683,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
                 <h4 className="font-bold text-slate-800 text-sm">All Provisioned Pathology Labs ({filteredLabs.length} of {labs.length})</h4>
-                <p className="text-xs text-slate-400">Track har Lab ka Active Premium Plan, Expiry Countdown, aur Total SaaS Revenue Earned</p>
+                <p className="text-xs text-slate-400">Track har Lab ka Active Premium Plan, Expiry Countdown, aur Total Revenue Earned</p>
               </div>
               <div className="relative w-full sm:w-72">
                 <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-400" />
@@ -733,14 +734,14 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
             {loading && labs.length === 0 ? (
               <div className="p-10 text-center text-xs font-semibold text-slate-500 flex flex-col items-center space-y-2">
                 <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
-                <span>Loading Provisioned SaaS Labs...</span>
+                <span>Loading Registered Labs...</span>
               </div>
             ) : filteredLabs.length === 0 ? (
               <div className="p-10 text-center text-xs text-slate-400">
                 No labs match current filter or search.
               </div>
             ) : filteredLabs.map((lab) => {
-              const totalDays = Math.max(1, lab.planTotalDays || 7);
+              const totalDays = Math.max(1, lab.planTotalDays || 7, lab.daysRemaining || 0);
               const pctRemaining = lab.subscriptionStatus === 'ACTIVE'
                 ? Math.min(100, Math.max(4, Math.round(((lab.daysRemaining || 0) / totalDays) * 100)))
                 : 0;
@@ -885,11 +886,11 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                       </p>
                     </div>
 
-                    {/* 3. Revenue Mila (Per-Lab SaaS Income + Wallet) */}
+                    {/* 3. Revenue Mila (Per-Lab Income + Wallet) */}
                     <div className="space-y-1 md:border-l md:border-slate-200 md:pl-3">
                       <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center space-x-1">
                         <IndianRupee className="h-3 w-3 text-emerald-600" />
-                        <span>SaaS Revenue From This Lab</span>
+                        <span>Revenue From This Lab</span>
                       </span>
                       <p className="text-sm font-extrabold text-slate-900">
                         ₹{(lab.revenue?.totalReceived || 0).toLocaleString('en-IN')}
@@ -898,7 +899,8 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                         </span>
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Plans Paid: ₹{(lab.revenue?.planRevenue || 0).toLocaleString('en-IN')} • Wallet Top-Ups: ₹{(lab.revenue?.walletCredits || 0).toLocaleString('en-IN')}
+                        Direct Plans: ₹{(lab.revenue?.directPlanRevenue || 0).toLocaleString('en-IN')} • Wallet Top-Ups: ₹{(lab.revenue?.walletCredits || 0).toLocaleString('en-IN')}
+                        {(lab.revenue?.walletPlanRevenue || 0) > 0 ? ` • Paid via Wallet: ₹${lab.revenue.walletPlanRevenue.toLocaleString('en-IN')}` : ''}
                       </p>
                     </div>
                   </div>
@@ -1005,7 +1007,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
               <div className="flex items-center space-x-2.5">
                 <Building2 className="h-5 w-5 text-blue-400" />
                 <div>
-                  <h3 className="font-bold text-base">Provision New SaaS Laboratory</h3>
+                  <h3 className="font-bold text-base">Create New Pathology Laboratory</h3>
                   <p className="text-[11px] text-slate-300">Setup Lab Profile, Logo, Owner Email/Password, Blood/Sample Tests, Wallet &amp; Plan</p>
                 </div>
               </div>
@@ -1454,7 +1456,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                   type="text"
                   value={rzpBusinessName}
                   onChange={(e) => setRzpBusinessName(e.target.value)}
-                  placeholder="e.g. PLMS Pathology SaaS"
+                  placeholder="e.g. PathoCare Diagnostics"
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl font-semibold"
                 />
               </div>
