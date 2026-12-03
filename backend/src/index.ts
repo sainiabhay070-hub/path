@@ -391,12 +391,15 @@ app.get('/api/orders', requireActiveAuth, async (req: AuthenticatedRequest, res:
           ? 'bg-amber-50 text-amber-700 border-amber-200'
           : 'bg-purple-50 text-purple-700 border-purple-200';
 
+      const fallbackDoctorLabel = tenant.enableDoctorCommission ? 'Self / Walk-in' : 'Independent Walk-in';
+      const resolvedDoctorName = o.doctor?.fullName || meta?.refDoctorName || fallbackDoctorLabel;
+
       return {
         id: o.orderNumber,
         uhid: o.patient.uhid,
         patient: `${o.patient.fullName} (${o.patient.age}/${o.patient.gender[0]})`,
         phone: o.patient.phone,
-        doctor: tenant.enableDoctorCommission ? (o.doctor?.fullName || 'Self / Walk-in') : (o.doctor?.fullName || 'Independent Walk-in'),
+        doctor: resolvedDoctorName,
         doctorCommission:
           tenant.enableDoctorCommission && o.doctor
             ? Math.round(((o.totalAmount || 0) * o.doctor.commissionPct) / 100)
@@ -431,7 +434,7 @@ const recentOrderIdempotency = new Map<string, { expiresAt: number; payload: any
 
 app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRole(['RECEPTIONIST', 'LAB_ADMIN', 'PHLEBOTOMIST', 'TECHNICIAN', 'PATHOLOGIST']), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { fullName, age, gender, phone, doctor, testsList, discount, clientRequestId } = req.body;
+    const { fullName, age, gender, phone, doctor, isManualDoctor, testsList, discount, clientRequestId } = req.body;
     const tenant = await resolveActiveLabTenant(req);
     const role = req.user!.role;
 
@@ -494,9 +497,12 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
     const cleanDiscount = Math.min(requestedDiscount, maxAllowedDiscount);
     const serverTotalAmount = Math.max(0, subtotal - cleanDiscount);
 
-    const cleanAge = Math.floor(sanitizeNumber(age, 1, 130, 30));
+    const cleanAge = Math.floor(sanitizeNumber(age, 0, 130, 30));
     const cleanGender = (gender === 'FEMALE' || gender === 'OTHER') ? gender : 'MALE';
     const cleanDoctor = sanitizeString(doctor, 100) || 'Self / Walk-in';
+    const isWalkInDefault =
+      cleanDoctor === 'Self / Walk-in' || cleanDoctor === 'Independent Walk-in';
+    const manualDoctorOnly = Boolean(isManualDoctor);
 
     // Prevent accidental rapid duplicate order submission (15s window for same patient phone, name & amount)
     const fifteenSecsAgo = new Date(Date.now() - 15000);
@@ -525,14 +531,19 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
     const orderNumber = `${prefix}ORD-${crypto.randomInt(100000, 999999)}`;
     const barcode = `${prefix}BAR-${crypto.randomInt(100000, 999999)}`;
 
-    // 2. Doctor matching
+    // 2. Doctor matching (link only if chosen from directory when commission mode is active)
     let doctorId: string | null = null;
-    if (tenant.enableDoctorCommission && cleanDoctor && cleanDoctor !== 'Self / Walk-in') {
+    let matchedDoctorName: string | null = null;
+    if (!manualDoctorOnly && tenant.enableDoctorCommission && !isWalkInDefault) {
       const doc = await prisma.doctor.findFirst({
         where: { tenantId: tenant.id, fullName: cleanDoctor }
       });
-      if (doc) doctorId = doc.id;
+      if (doc) {
+        doctorId = doc.id;
+        matchedDoctorName = doc.fullName;
+      }
     }
+    const storedRefDoctorName = isWalkInDefault ? null : (matchedDoctorName || cleanDoctor);
 
     // 3. Create Patient Record in Neon DB
     const patient = await prisma.patient.create({
@@ -585,9 +596,9 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
       console.error('Inventory deduction warning:', invErr);
     }
 
-    // 6. Persist canonical ordered tests list in PostgreSQL OrderMetaRecord scoped to tenant
+    // 6. Persist canonical ordered tests list & reference doctor in PostgreSQL OrderMetaRecord scoped to tenant
     const testsStr = canonicalTests.map((t) => t.name).join(', ');
-    await orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests, tenant.id);
+    await orderMetaService.saveOrderInit(orderNumber, testsStr, canonicalTests, tenant.id, storedRefDoctorName);
 
     employeeMetaService.recordAudit({
       tenantId: tenant.id,
@@ -606,7 +617,7 @@ app.post('/api/orders', requireActiveAuth, requireActiveSubscription, requireRol
       uhid: patient.uhid,
       patient: `${patient.fullName} (${patient.age}/${patient.gender[0]})`,
       phone: patient.phone,
-      doctor: tenant.enableDoctorCommission ? cleanDoctor : 'Independent Walk-in',
+      doctor: storedRefDoctorName || (tenant.enableDoctorCommission ? 'Self / Walk-in' : 'Independent Walk-in'),
       tests: testsStr,
       testsList: canonicalTests,
       testResults: [],

@@ -295,6 +295,7 @@ model OrderMetaRecord {
   testResultsJson Json     @default("[]")
   notes           String   @default("")
   approvedByName  String?
+  refDoctorName   String?
   updatedAt       DateTime @updatedAt
 
   tenant          Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)

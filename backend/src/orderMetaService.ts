@@ -9,6 +9,7 @@ export interface OrderMeta {
   testResults: any[];
   notes: string;
   approvedByName?: string | null;
+  refDoctorName?: string | null;
   updatedAt: string;
 }
 
@@ -21,8 +22,15 @@ class OrderMetaService {
     this.seededFromJson = true;
   }
 
-  public async saveOrderInit(orderNumber: string, tests: string, testsList: any[] = [], tenantId?: string) {
+  public async saveOrderInit(
+    orderNumber: string,
+    tests: string,
+    testsList: any[] = [],
+    tenantId?: string,
+    refDoctorName?: string | null
+  ) {
     await this.ensureLegacyImported();
+    const normalizedDoctor = refDoctorName && refDoctorName.trim() ? refDoctorName.trim() : null;
     const record = await prisma.orderMetaRecord.upsert({
       where: { orderNumber },
       create: {
@@ -31,12 +39,14 @@ class OrderMetaService {
         tests,
         testsListJson: testsList,
         testResultsJson: [],
-        notes: ''
+        notes: '',
+        refDoctorName: normalizedDoctor
       },
       update: {
         ...(tenantId ? { tenantId } : {}),
         tests,
-        testsListJson: testsList
+        testsListJson: testsList,
+        ...(normalizedDoctor !== undefined ? { refDoctorName: normalizedDoctor } : {})
       }
     });
     return this.mapRecord(record);
@@ -110,6 +120,7 @@ class OrderMetaService {
       testResults: Array.isArray(r.testResultsJson) ? r.testResultsJson : [],
       notes: r.notes || '',
       approvedByName: r.approvedByName || null,
+      refDoctorName: r.refDoctorName || null,
       updatedAt: r.updatedAt ? new Date(r.updatedAt).toISOString() : new Date().toISOString()
     };
   }
