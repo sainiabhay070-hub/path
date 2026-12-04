@@ -44,7 +44,7 @@ import EmployeeAuthScreen from './components/EmployeeAuthScreen';
 import TestCatalogManager from './components/TestCatalogManager';
 import SuperAdminDashboard from './components/SuperAdminDashboard';
 import LabWalletPlansView from './components/LabWalletPlansView';
-import { Sparkles, ShieldCheck, UserPlus, BadgeCheck, FolderTree, Crown, Wallet, Image as ImageIcon } from 'lucide-react';
+import { Sparkles, ShieldCheck, UserPlus, BadgeCheck, FolderTree, Crown, Wallet, Image as ImageIcon, ShieldAlert } from 'lucide-react';
 import { API_BASE_URL } from './apiConfig';
 import {
   initAuthInterceptors,
@@ -53,9 +53,52 @@ import {
   getStoredAuthUser,
   mapEmployeeToUser
 } from './utils/auth';
+import { validateEmailClient, validatePhoneClient } from './utils/security';
 
 // Register global Bearer token & 401 handler once
 initAuthInterceptors();
+
+type ParsedRoute =
+  | { kind: 'super-admin'; tab: 'super-admin' | 'super-admin-labs'; rawPath: string }
+  | { kind: 'order'; orderNumber: string; rawPath: string }
+  | { kind: 'normal'; rawPath: string };
+
+function parseAppRoute(): ParsedRoute {
+  if (typeof window === 'undefined') return { kind: 'normal', rawPath: '/' };
+  const path = window.location.pathname || '/';
+  const search = window.location.search || '';
+  const hash = window.location.hash || '';
+  const params = new URLSearchParams(search);
+  const rawPath = `${path}${search}${hash}`;
+
+  const queryTab = (params.get('tab') || params.get('page') || '').toLowerCase();
+  if (
+    /^\/(super-admin|superadmin|platform-admin)(\/|$)/i.test(path) ||
+    queryTab === 'super-admin' ||
+    queryTab === 'super-admin-labs' ||
+    /^#\/?(super-admin|superadmin|platform-admin)/i.test(hash)
+  ) {
+    const isLabs = /\/labs(\/|$)/i.test(path) || queryTab === 'super-admin-labs' || /labs/i.test(hash);
+    return {
+      kind: 'super-admin',
+      tab: isLabs ? 'super-admin-labs' : 'super-admin',
+      rawPath
+    };
+  }
+
+  const orderPathMatch = path.match(/^\/(?:orders?|reports?)\/([^/?#]+)/i);
+  const queryOrder = params.get('order') || params.get('report');
+  const orderNumber = (orderPathMatch?.[1] || queryOrder || '').trim();
+  if (orderNumber) {
+    return {
+      kind: 'order',
+      orderNumber: decodeURIComponent(orderNumber),
+      rawPath
+    };
+  }
+
+  return { kind: 'normal', rawPath };
+}
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
@@ -74,6 +117,13 @@ export default function App() {
   const [selectedOrderForReport, setSelectedOrderForReport] = useState<any>(null);
   const [selectedOrderForReceipt, setSelectedOrderForReceipt] = useState<any>(null);
   const [selectedOrderForWhatsApp, setSelectedOrderForWhatsApp] = useState<any>(null);
+  const [routeAccessError, setRouteAccessError] = useState<{
+    code: number;
+    title: string;
+    message: string;
+    attemptedPath: string;
+  } | null>(null);
+  const [settingsError, setSettingsError] = useState('');
 
   // 100% Clean Empty Orders State (Real-time data from Cloud Database or Registration)
   const [orders, setOrders] = useState<any[]>([]);
@@ -230,6 +280,56 @@ export default function App() {
     }
   };
 
+  const applyRouteGuardForUser = async (user: StaffUser) => {
+    const route = parseAppRoute();
+    if (route.kind === 'super-admin') {
+      if (user.role === 'SUPER_ADMIN') {
+        setRouteAccessError(null);
+        setActiveTab(route.tab);
+      } else {
+        setRouteAccessError({
+          code: 403,
+          title: 'Access Denied — Super Admin Console Restricted',
+          message: `Role '${user.role}' does not have permission to open Platform Super Admin pages (${route.rawPath}).`,
+          attemptedPath: route.rawPath
+        });
+      }
+      return;
+    }
+
+    if (route.kind === 'order') {
+      if (user.role === 'SUPER_ADMIN') {
+        setRouteAccessError({
+          code: 403,
+          title: 'Access Restricted',
+          message: 'Super Admin platform account cannot open private patient clinical reports directly.',
+          attemptedPath: route.rawPath
+        });
+        return;
+      }
+      try {
+        const res = await axios.get(`${API_BASE_URL}/api/orders/${encodeURIComponent(route.orderNumber)}`);
+        setRouteAccessError(null);
+        if (res.data?.id) {
+          setSelectedOrderForReport(res.data);
+        }
+      } catch (err: any) {
+        setSelectedOrderForReport(null);
+        setRouteAccessError({
+          code: err?.response?.status || 404,
+          title: 'Access Denied — Patient / Report Outside Your Laboratory',
+          message:
+            err?.response?.data?.error ||
+            `Patient order or report "${route.orderNumber}" belongs to another laboratory or does not exist.`,
+          attemptedPath: route.rawPath
+        });
+      }
+      return;
+    }
+
+    setRouteAccessError(null);
+  };
+
   // Verify live employee session on startup & listen for session expiry
   useEffect(() => {
     const verifySession = async () => {
@@ -246,10 +346,12 @@ export default function App() {
           setCurrentUser(verified);
           if (verified.tenant) applyTenantToSettings(verified.tenant);
           if (verified.role === 'SUPER_ADMIN') {
-            setActiveTab('super-admin');
+            const route = parseAppRoute();
+            setActiveTab(route.kind === 'super-admin' ? route.tab : 'super-admin');
           } else if (!verified.allowedTabs.includes('dashboard')) {
             setActiveTab(verified.allowedTabs[0] || 'dashboard');
           }
+          await applyRouteGuardForUser(verified);
         } else {
           clearAuthSession();
         }
@@ -277,10 +379,21 @@ export default function App() {
     const handleExpired = (ev: any) => {
       setCurrentUser(null);
       setOrders([]);
+      setRouteAccessError(null);
       setAuthNotice(ev?.detail || 'Your employee session expired. Please authenticate again.');
     };
+    const handlePopState = () => {
+      const stored = getStoredAuthUser();
+      if (stored) {
+        applyRouteGuardForUser(stored);
+      }
+    };
     window.addEventListener('plms:auth-expired', handleExpired);
-    return () => window.removeEventListener('plms:auth-expired', handleExpired);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('plms:auth-expired', handleExpired);
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
 
   // Keep Render/Neon backend warm while operator tab is open so idle pauses don't fail requests
@@ -329,9 +442,38 @@ export default function App() {
     setSelectedOrderForEntry(null);
   };
 
+  const navigateToTab = (tabId: string) => {
+    setRouteAccessError(null);
+    setActiveTab(tabId);
+    setSelectedOrderForEntry(null);
+    setIsMobileSidebarOpen(false);
+    if (typeof window !== 'undefined') {
+      if (tabId === 'super-admin') {
+        window.history.pushState(null, '', '/super-admin');
+      } else if (tabId === 'super-admin-labs') {
+        window.history.pushState(null, '', '/super-admin/labs');
+      } else if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
+        window.history.pushState(null, '', '/');
+      }
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingSettings) return;
+    setSettingsError('');
+    if (!settingsForm.labName || settingsForm.labName.trim().length < 3) {
+      setSettingsError('Laboratory Legal Name must be at least 3 characters.');
+      return;
+    }
+    if (!validatePhoneClient(settingsForm.phone)) {
+      setSettingsError('Please enter a valid 10-13 digit Central Phone number.');
+      return;
+    }
+    if (settingsForm.email?.trim() && !validateEmailClient(settingsForm.email)) {
+      setSettingsError('Please enter a valid Lab Contact Email address.');
+      return;
+    }
     setIsSavingSettings(true);
     try {
       const res = await axios.put(`${API_BASE_URL}/api/settings`, settingsForm);
@@ -340,7 +482,7 @@ export default function App() {
       }
       alert(res.data?.message || 'Laboratory settings saved permanently to Cloud PostgreSQL!');
     } catch (err: any) {
-      alert(err?.response?.data?.error || 'Failed to save laboratory settings.');
+      setSettingsError(err?.response?.data?.error || 'Failed to save laboratory settings.');
     } finally {
       setIsSavingSettings(false);
     }
@@ -398,9 +540,14 @@ export default function App() {
     setLabSettings(defaultLabSettings);
     setSettingsForm(defaultLabSettings);
     setSelectedOrderForEntry(null);
+    setSelectedOrderForReport(null);
+    setRouteAccessError(null);
     setIsMobileSidebarOpen(false);
     setActiveTab('dashboard');
     setAuthNotice('');
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '/');
+    }
   };
 
   if (isVerifyingAuth) {
@@ -423,12 +570,18 @@ export default function App() {
           setCurrentUser(user);
           if (user.tenant) applyTenantToSettings(user.tenant);
           if (user.role === 'SUPER_ADMIN') {
-            setActiveTab('super-admin');
+            const route = parseAppRoute();
+            const targetTab = route.kind === 'super-admin' ? route.tab : 'super-admin';
+            setActiveTab(targetTab);
+            if (typeof window !== 'undefined' && route.kind !== 'super-admin') {
+              window.history.replaceState(null, '', '/super-admin');
+            }
           } else if (!user.allowedTabs.includes('dashboard')) {
             setActiveTab(user.allowedTabs[0] || 'dashboard');
           } else {
             setActiveTab('dashboard');
           }
+          applyRouteGuardForUser(user);
         }}
       />
     );
@@ -504,11 +657,7 @@ export default function App() {
               return (
                 <button
                   key={item.id}
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setSelectedOrderForEntry(null);
-                    setIsMobileSidebarOpen(false);
-                  }}
+                  onClick={() => navigateToTab(item.id)}
                   className={`w-full flex items-center space-x-3 px-4 py-3 rounded-lg text-sm font-medium transition-all cursor-pointer ${
                     isActive 
                       ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' 
@@ -734,11 +883,31 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 0: SAAS SUPER ADMIN CONSOLE (OVERVIEW & LABS LIST) */}
-          {(activeTab === 'super-admin' || activeTab === 'super-admin-labs') && currentUser.role === 'SUPER_ADMIN' ? (
+          {/* UNAUTHORIZED ROUTE OR CROSS-TENANT BLOCK GUARD */}
+          {routeAccessError ? (
+            <div role="alert" className="bg-white border-2 border-rose-300 rounded-2xl p-6 sm:p-8 max-w-xl mx-auto shadow-lg text-center space-y-4 my-6">
+              <div className="inline-flex p-3.5 rounded-2xl bg-rose-100 text-rose-700">
+                <ShieldAlert className="h-8 w-8" />
+              </div>
+              <div className="space-y-1.5">
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                  HTTP {routeAccessError.code} • Access Restricted
+                </span>
+                <h3 className="text-lg font-extrabold text-slate-900">{routeAccessError.title}</h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{routeAccessError.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateToTab(currentUser.role === 'SUPER_ADMIN' ? 'super-admin' : (effectiveAllowedTabs[0] || 'dashboard'))}
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer"
+              >
+                ← Go Back to Safe Workspace
+              </button>
+            </div>
+          ) : (activeTab === 'super-admin' || activeTab === 'super-admin-labs') && currentUser.role === 'SUPER_ADMIN' ? (
             <SuperAdminDashboard
               viewMode={activeTab === 'super-admin-labs' ? 'labs' : 'overview'}
-              onOpenLabsList={() => setActiveTab('super-admin-labs')}
+              onOpenLabsList={() => navigateToTab('super-admin-labs')}
             />
           ) : selectedOrderForEntry ? (
             <TechnicianEntry 
@@ -1413,13 +1582,18 @@ export default function App() {
               {/* TAB 9: LAB SETTINGS */}
               {activeTab === 'settings' && (
                 <div className="space-y-6 max-w-2xl">
-                  <form onSubmit={handleSaveSettings} className="bg-white p-5 sm:p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
+                  <form noValidate onSubmit={handleSaveSettings} className="bg-white p-5 sm:p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
                       <h3 className="text-base font-bold text-slate-800">Laboratory Profile, Logo &amp; SaaS Mode Setup</h3>
                       <span className="text-[11px] font-semibold bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full border border-emerald-200">
                         {labSettings.labCode} • Neon DB Synced
                       </span>
                     </div>
+                    {settingsError && (
+                      <div role="alert" className="bg-rose-50 border border-rose-300 text-rose-800 px-3.5 py-2.5 rounded-xl text-xs font-bold">
+                        {settingsError}
+                      </div>
+                    )}
                     <div className="space-y-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">Laboratory Legal Name *</label>
@@ -1695,10 +1869,12 @@ export default function App() {
           setCurrentUser(staff);
           if (staff.tenant) applyTenantToSettings(staff.tenant);
           if (staff.role === 'SUPER_ADMIN') {
-            setActiveTab('super-admin');
-          } else if (!staff.allowedTabs.includes(activeTab)) {
-            setActiveTab(staff.allowedTabs[0] || 'dashboard');
+            navigateToTab('super-admin');
+          } else {
+            const nextTab = staff.allowedTabs.includes(activeTab) ? activeTab : (staff.allowedTabs[0] || 'dashboard');
+            navigateToTab(nextTab);
           }
+          applyRouteGuardForUser(staff);
         }}
       />
 

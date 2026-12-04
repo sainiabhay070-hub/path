@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../apiConfig';
+import { validatePhoneClient } from '../utils/security';
 import {
   rankCatalogTests,
   getCategoryIcon,
@@ -99,6 +100,8 @@ export default function NewPatientModal({
   const [newOrderData, setNewOrderData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [savingStatusText, setSavingStatusText] = useState('Saving Patient Order...');
+  const [formError, setFormError] = useState('');
+  const formScrollRef = useRef<HTMLFormElement>(null);
 
   // Category, Subcategory & Short-Form Search Filters
   const [activeCategory, setActiveCategory] = useState('All');
@@ -124,6 +127,7 @@ export default function NewPatientModal({
     setActiveSubCategory('All');
     setDoctorsError('');
     setCatalogError('');
+    setFormError('');
   };
 
   const handleAgeChange = (nextAge: string) => {
@@ -248,12 +252,32 @@ export default function NewPatientModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoading) return;
+    setFormError('');
 
     const trimmedRawName = fullName.trim();
     const formattedFullName = buildDisplayPatientName(salutation, trimmedRawName);
 
-    if (!formattedFullName || trimmedRawName.length < 2 || !phone || selectedTests.length === 0) {
-      alert('Please fill Patient Name, Phone and select at least one Test!');
+    if (!formattedFullName || trimmedRawName.length < 2) {
+      setFormError('Please enter Patient Full Name (at least 2 characters).');
+      formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (!validatePhoneClient(phone)) {
+      setFormError('Please enter a valid 10-13 digit Mobile Phone number.');
+      formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (age.trim() !== '') {
+      const parsedAge = Number(age);
+      if (isNaN(parsedAge) || parsedAge < 0 || parsedAge > 130) {
+        setFormError('Patient Age must be between 0 and 130 years.');
+        formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
+    if (selectedTests.length === 0) {
+      setFormError('Please select at least one diagnostic test before creating the bill.');
+      formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -314,14 +338,15 @@ export default function NewPatientModal({
       const serverMsg = error?.response?.data?.error;
       const errStatus = error?.response?.status;
       if (serverMsg) {
-        alert(serverMsg);
+        setFormError(serverMsg);
       } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        alert('Internet connection appears offline. Reconnect WiFi/data and click Confirm Order again.');
+        setFormError('Internet connection appears offline. Reconnect WiFi/data and click Confirm Order again.');
       } else if (!errStatus || errStatus === 502 || errStatus === 503 || errStatus === 504) {
-        alert('Cloud server was waking up from idle sleep (or temporary connection drop). Server is awake now — please click Confirm Order once more.');
+        setFormError('Cloud server was waking up from idle sleep (or temporary connection drop). Server is awake now — please click Confirm Order once more.');
       } else {
-        alert(`Failed to save patient order (HTTP ${errStatus}). Please try again.`);
+        setFormError(`Failed to save patient order (HTTP ${errStatus}). Please try again.`);
       }
+      formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsLoading(false);
       setSavingStatusText('Saving Patient Order...');
@@ -354,7 +379,12 @@ export default function NewPatientModal({
 
         {/* 2. Modal Body (Scrollable Form) */}
         {!showBarcodePreview ? (
-          <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+          <form ref={formScrollRef} noValidate onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+            {formError && (
+              <div role="alert" className="bg-rose-50 border-2 border-rose-300 text-rose-800 px-3.5 py-2.5 rounded-xl text-xs font-bold">
+                {formError}
+              </div>
+            )}
             
             {/* SECTION A: PATIENT DEMOGRAPHICS */}
             <div className="bg-slate-50 p-4 rounded-xl border-2 border-slate-300 shadow-2xs space-y-3.5">
@@ -922,8 +952,10 @@ export default function NewPatientModal({
                 <span>Discount / Concession (₹):</span>
                 <input 
                   type="number" 
+                  min={0}
+                  max={subtotal}
                   value={discount} 
-                  onChange={(e) => setDiscount(Number(e.target.value))}
+                  onChange={(e) => setDiscount(Math.max(0, Math.min(subtotal, Number(e.target.value) || 0)))}
                   className="w-24 px-2 py-1 text-right text-xs border-[1.5px] border-slate-400 rounded bg-white font-extrabold text-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   placeholder="0"
                 />
@@ -934,19 +966,25 @@ export default function NewPatientModal({
               </div>
             </div>
 
+            {formError && (
+              <div className="bg-rose-50 border border-rose-300 text-rose-800 px-3 py-2 rounded-xl text-xs font-bold">
+                {formError}
+              </div>
+            )}
+
             {/* Submit Action Buttons */}
-            <div className="flex justify-end space-x-3 pt-1">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 sm:gap-3 pt-1">
               <button 
                 type="button" 
                 onClick={handleCloseModal}
-                className="px-5 py-2 text-sm font-bold text-slate-800 border-[1.5px] border-slate-300 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                className="w-full sm:w-auto px-5 py-2 text-sm font-bold text-slate-800 border-[1.5px] border-slate-300 hover:bg-slate-100 rounded-lg transition cursor-pointer"
               >
                 Cancel
               </button>
               <button 
                 type="submit"
-                disabled={isLoading || selectedTests.length === 0}
-                className="px-6 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-extrabold hover:bg-blue-700 shadow-md shadow-blue-500/20 transition flex items-center space-x-2 disabled:bg-blue-300 cursor-pointer"
+                disabled={isLoading}
+                className="w-full sm:w-auto px-6 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-extrabold hover:bg-blue-700 shadow-md shadow-blue-500/20 transition flex items-center justify-center space-x-2 disabled:bg-blue-300 cursor-pointer"
               >
                 {isLoading ? (
                   <>

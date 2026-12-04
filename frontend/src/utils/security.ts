@@ -17,6 +17,23 @@ export function escapeHtml(value: unknown): string {
 }
 
 /**
+ * Validates email format cleanly on the client.
+ */
+export function validateEmailClient(email: string): boolean {
+  if (!email) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+/**
+ * Validates 10-13 digit phone numbers matching server policy.
+ */
+export function validatePhoneClient(phone: string): boolean {
+  if (!phone) return false;
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 13;
+}
+
+/**
  * Validates password complexity matching server policy.
  */
 export function validatePasswordClient(password: string): { valid: boolean; error?: string } {

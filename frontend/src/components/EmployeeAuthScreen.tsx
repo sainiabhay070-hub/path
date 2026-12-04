@@ -25,7 +25,7 @@ import {
   setAuthSession,
   type StaffUser
 } from '../utils/auth';
-import { validatePasswordClient } from '../utils/security';
+import { validatePasswordClient, validateEmailClient, validatePhoneClient } from '../utils/security';
 
 interface EmployeeAuthScreenProps {
   onAuthenticated: (user: StaffUser) => void;
@@ -88,6 +88,15 @@ export default function EmployeeAuthScreen({
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLoginError('');
+    if (!validateEmailClient(email)) {
+      setLoginError('Please enter a valid Employee Email address.');
+      return;
+    }
+    if (!password) {
+      setLoginError('Please enter your Employee Password.');
+      return;
+    }
     await performLogin(email, password);
   };
 
@@ -115,6 +124,14 @@ export default function EmployeeAuthScreen({
 
     if (!regName.trim() || !regEmail.trim() || !regPassword.trim()) {
       setRegError('Please fill Full Name, Email Address, and Password.');
+      return;
+    }
+    if (!validateEmailClient(regEmail)) {
+      setRegError('Please enter a valid Email Address.');
+      return;
+    }
+    if (regPhone.trim() && !validatePhoneClient(regPhone)) {
+      setRegError('Please enter a valid 10-13 digit mobile number.');
       return;
     }
 
@@ -200,7 +217,7 @@ export default function EmployeeAuthScreen({
           </div>
 
           {mode === 'login' ? (
-            <form onSubmit={handleLoginSubmit} className="space-y-4">
+            <form noValidate onSubmit={handleLoginSubmit} className="space-y-4">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">Sign In to Your Employee Workspace</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -279,7 +296,7 @@ export default function EmployeeAuthScreen({
               </p>
             </form>
           ) : (
-            <form onSubmit={handleRegisterSubmit} className="space-y-3.5 max-h-[75vh] overflow-y-auto pr-1">
+            <form noValidate onSubmit={handleRegisterSubmit} className="space-y-3.5 max-h-[75vh] overflow-y-auto pr-1">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">Register New Employee Account</h2>
                 <p className="text-xs text-slate-500 mt-0.5">

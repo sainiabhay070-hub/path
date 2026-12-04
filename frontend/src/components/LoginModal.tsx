@@ -31,7 +31,7 @@ import {
   type StaffUser,
   type AttendanceStatus
 } from '../utils/auth';
-import { validatePasswordClient } from '../utils/security';
+import { validatePasswordClient, validateEmailClient, validatePhoneClient } from '../utils/security';
 
 export type { StaffUser };
 
@@ -147,6 +147,11 @@ export default function LoginModal({
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLoginError('');
+    if (!validateEmailClient(loginEmail) || !loginPassword) {
+      setLoginError('Please enter a valid Email address and Password.');
+      return;
+    }
     await authenticateAndSwitch(loginEmail, loginPassword);
   };
 
@@ -182,6 +187,14 @@ export default function LoginModal({
 
     if (!regName.trim() || !regEmail.trim() || !regPassword.trim()) {
       setRegError('Please fill Full Name, Email, and Password.');
+      return;
+    }
+    if (!validateEmailClient(regEmail)) {
+      setRegError('Please enter a valid Email address.');
+      return;
+    }
+    if (regPhone.trim() && !validatePhoneClient(regPhone)) {
+      setRegError('Please enter a valid 10-13 digit phone number.');
       return;
     }
 
@@ -328,7 +341,7 @@ export default function LoginModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-slate-200 bg-slate-100/70 p-1.5 text-xs font-semibold gap-1">
+        <div className="grid grid-cols-2 sm:flex border-b border-slate-200 bg-slate-100/70 p-1.5 text-xs font-semibold gap-1">
           <button
             onClick={() => setActiveTab('switch')}
             className={`flex-1 py-2 px-2 rounded-lg flex items-center justify-center space-x-1.5 transition cursor-pointer ${

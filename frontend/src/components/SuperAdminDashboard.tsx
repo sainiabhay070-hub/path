@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { API_BASE_URL } from '../apiConfig';
 import { getCategoryIcon } from '../utils/testSearch';
+import { validateEmailClient, validatePasswordClient, validatePhoneClient } from '../utils/security';
 
 interface SaasPlan {
   code: 'TRIAL' | '3_MONTH' | '6_MONTH' | '12_MONTH';
@@ -195,6 +196,34 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
     e.preventDefault();
     if (isCreatingLab) return;
     setAddLabError('');
+
+    const cleanLabName = labName.trim();
+    const cleanPhone = phone.trim();
+    const cleanOwnerName = ownerName.trim();
+    const cleanOwnerEmail = ownerEmail.trim();
+
+    if (cleanLabName.length < 3) {
+      setAddLabError('Laboratory Name is required (at least 3 characters).');
+      return;
+    }
+    if (!validatePhoneClient(cleanPhone)) {
+      setAddLabError('Please enter a valid 10-13 digit mobile number for the Lab.');
+      return;
+    }
+    if (cleanOwnerName.length < 2) {
+      setAddLabError('Owner / Lab Admin Name is required (at least 2 characters).');
+      return;
+    }
+    if (!validateEmailClient(cleanOwnerEmail)) {
+      setAddLabError('Please enter a valid Owner Email address (e.g. admin@newlab.com).');
+      return;
+    }
+    const pwdCheck = validatePasswordClient(ownerPassword);
+    if (!pwdCheck.valid) {
+      setAddLabError(pwdCheck.error || 'Owner Password must be at least 8 characters with letters and numbers/symbols.');
+      return;
+    }
+
     setIsCreatingLab(true);
     try {
       const res = await axios.post(`${API_BASE_URL}/api/super-admin/labs`, {
@@ -1016,14 +1045,14 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
               </button>
             </div>
 
-            <form onSubmit={handleCreateLabSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
-              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+            <form noValidate onSubmit={handleCreateLabSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
               {addLabError && (
-                <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2.5 rounded-xl font-semibold flex items-center space-x-2">
-                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                <div role="alert" className="mx-4 sm:mx-5 mt-3 bg-rose-50 border border-rose-300 text-rose-800 px-3 py-2.5 rounded-xl font-bold flex items-center space-x-2 shrink-0">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600" />
                   <span>{addLabError}</span>
                 </div>
               )}
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
 
               {/* 1. Lab Name & Logo */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1108,7 +1137,7 @@ export default function SuperAdminDashboard({ viewMode = 'overview', onOpenLabsL
                       required
                       value={ownerPassword}
                       onChange={(e) => setOwnerPassword(e.target.value)}
-                      placeholder="6+ chars (e.g. lab@123)"
+                      placeholder="8+ chars (e.g. TestLab@2026)"
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                     />
                   </div>

@@ -3,7 +3,7 @@ import { prisma } from './db';
 import { catalogService } from './catalogService';
 import { inventoryService } from './inventoryService';
 import { employeeMetaService } from './employeeMetaService';
-import { hashPassword, validatePasswordComplexity } from './securityService';
+import { hashPassword, validatePasswordComplexity, validatePhone } from './securityService';
 
 export interface SaasPlanDef {
   code: 'TRIAL' | '3_MONTH' | '6_MONTH' | '12_MONTH';
@@ -485,11 +485,18 @@ class SaasService {
     await this.ensureSaaSBootstrapped();
 
     const cleanLabName = input.labName.trim();
+    const cleanOwnerName = (input.ownerName || '').trim();
     const cleanOwnerEmail = input.ownerEmail.trim().toLowerCase();
     const cleanPhone = input.phone.trim();
 
     if (cleanLabName.length < 3) {
       throw new Error('Laboratory name must be at least 3 characters.');
+    }
+    if (!validatePhone(cleanPhone)) {
+      throw new Error('Please enter a valid 10-13 digit mobile number for the Laboratory.');
+    }
+    if (cleanOwnerName.length < 2) {
+      throw new Error('Lab Owner name must be at least 2 characters.');
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanOwnerEmail)) {
       throw new Error('Please enter a valid Lab Owner email address.');
@@ -500,6 +507,16 @@ class SaasService {
     }
     if (!isValidLogoInput(input.logoUrl)) {
       throw new Error('Invalid Lab Logo format or image too large (keep logo under 250 KB PNG/JPG).');
+    }
+
+    const existingLabName = await prisma.tenant.findFirst({
+      where: {
+        labName: { equals: cleanLabName, mode: 'insensitive' },
+        isPlatformTenant: false
+      }
+    });
+    if (existingLabName) {
+      throw new Error(`Laboratory "${existingLabName.labName}" (${existingLabName.labCode}) already exists. Duplicate lab names are not allowed.`);
     }
 
     const existingEmailUser = await prisma.user.findUnique({ where: { email: cleanOwnerEmail } });

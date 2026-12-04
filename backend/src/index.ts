@@ -427,6 +427,78 @@ app.get('/api/orders', requireActiveAuth, async (req: AuthenticatedRequest, res:
   }
 });
 
+// Strict Tenant-Isolated Single Order / Report Lookup
+app.get('/api/orders/:orderNumber', requireActiveAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const orderNumber = sanitizeString(req.params.orderNumber, 50);
+    const tenant = await resolveActiveLabTenant(req);
+
+    const o = await prisma.testOrder.findFirst({
+      where: { orderNumber, tenantId: tenant.id },
+      include: {
+        patient: true,
+        samples: true,
+        report: {
+          include: {
+            approvedBy: {
+              select: { name: true, signatureUrl: true }
+            }
+          }
+        },
+        doctor: true
+      }
+    });
+
+    if (!o) {
+      return res.status(404).json({
+        success: false,
+        error: 'Patient order or diagnostic report not found in your laboratory.'
+      });
+    }
+
+    const metaMap = await orderMetaService.getAllMetasMap(tenant.id);
+    const meta = metaMap.get(o.orderNumber);
+    const status = o.report?.status === 'APPROVED' ? 'APPROVED' : o.status;
+    const badge =
+      status === 'APPROVED'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : status === 'COMPLETED'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : status === 'IN_LAB' || o.report?.status === 'PENDING_APPROVAL'
+        ? 'bg-amber-50 text-amber-700 border-amber-200'
+        : 'bg-purple-50 text-purple-700 border-purple-200';
+
+    const fallbackDoctorLabel = tenant.enableDoctorCommission ? 'Self / Walk-in' : 'Independent Walk-in';
+    res.json({
+      id: o.orderNumber,
+      uhid: o.patient.uhid,
+      patient: `${o.patient.fullName} (${o.patient.age}/${o.patient.gender[0]})`,
+      phone: o.patient.phone,
+      doctor: o.doctor?.fullName || meta?.refDoctorName || fallbackDoctorLabel,
+      doctorCommission:
+        tenant.enableDoctorCommission && o.doctor
+          ? Math.round(((o.totalAmount || 0) * o.doctor.commissionPct) / 100)
+          : 0,
+      tests: meta?.tests || 'Complete Blood Count (CBC)',
+      testsList: meta?.testsList || [],
+      testResults: meta?.testResults || [],
+      notes: meta?.notes || '',
+      barcode: o.samples[0]?.barcode || 'NO-BARCODE',
+      status,
+      totalAmount: o.totalAmount,
+      discountAmount: o.discountAmount || 0,
+      approvedByName: o.report?.approvedBy?.name || meta?.approvedByName || '',
+      approvedBySignature: o.report?.approvedBy?.signatureUrl || '',
+      approvedAt: o.report?.approvedAt ? o.report.approvedAt.toLocaleDateString() : '',
+      badge,
+      time: o.createdAt.toLocaleTimeString()
+    });
+  } catch (error) {
+    console.error('Error fetching single order:', error);
+    res.status(500).json({ success: false, error: 'Failed to load patient order securely' });
+  }
+});
+
 // -------------------------------------------------------------
 // 5. CREATE NEW PATIENT & ORDER (Canonical Server Pricing & Tenant Isolation)
 // -------------------------------------------------------------
@@ -1179,6 +1251,9 @@ async function registerEmployeeHandler(req: AuthenticatedRequest, res: Response)
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({ success: false, error: 'Please provide a valid email address' });
     }
+    if (phone && String(phone).trim() && !validatePhone(String(phone).trim())) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid 10-13 digit mobile number' });
+    }
 
     if (!VALID_EMPLOYEE_ROLES.includes(cleanRole)) {
       return res.status(400).json({
@@ -1751,7 +1826,23 @@ app.put('/api/settings', requireActiveAuth, requireRole(['LAB_ADMIN', 'SUPER_ADM
     }
 
     const cleanLicense = licenseNo !== undefined ? (sanitizeString(licenseNo, 80) || tenant.licenseNo) : tenant.licenseNo;
-    const cleanEmail = email !== undefined ? (sanitizeString(email, 120) || tenant.email) : tenant.email;
+    const cleanEmail = email !== undefined ? sanitizeString(email, 120).toLowerCase().trim() : tenant.email;
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid Laboratory contact email address' });
+    }
+    const duplicateLabName = await prisma.tenant.findFirst({
+      where: {
+        id: { not: tenant.id },
+        isPlatformTenant: false,
+        labName: { equals: cleanLabName, mode: 'insensitive' }
+      }
+    });
+    if (duplicateLabName) {
+      return res.status(409).json({
+        success: false,
+        error: `Laboratory name "${duplicateLabName.labName}" is already in use by another Lab.`
+      });
+    }
     const cleanAddress = address !== undefined ? (sanitizeString(address, 250) || tenant.address) : tenant.address;
 
     const updated = await prisma.tenant.update({
@@ -2271,7 +2362,9 @@ app.post('/api/super-admin/labs', requireActiveAuth, requireRole(['SUPER_ADMIN']
     });
   } catch (error: any) {
     console.error('Provision lab error:', error);
-    res.status(400).json({ success: false, error: error?.message || 'Failed to provision new laboratory' });
+    const msg = error?.message || 'Failed to provision new laboratory';
+    const isDuplicate = /already exists|already registered|already in use/i.test(msg);
+    res.status(isDuplicate ? 409 : 400).json({ success: false, error: msg });
   }
 });
 
@@ -2317,7 +2410,21 @@ app.put('/api/super-admin/labs/:id', requireActiveAuth, requireRole(['SUPER_ADMI
       }
     }
     if (labName && typeof labName === 'string' && labName.trim().length >= 3) {
-      updateData.labName = sanitizeString(labName, 140);
+      const nextLabName = sanitizeString(labName, 140);
+      const dupName = await prisma.tenant.findFirst({
+        where: {
+          id: { not: id },
+          isPlatformTenant: false,
+          labName: { equals: nextLabName, mode: 'insensitive' }
+        }
+      });
+      if (dupName) {
+        return res.status(409).json({
+          success: false,
+          error: `Laboratory name "${dupName.labName}" already exists (${dupName.labCode}).`
+        });
+      }
+      updateData.labName = nextLabName;
     }
     if (logoUrl !== undefined) {
       updateData.logoUrl = logoUrl ? String(logoUrl).trim() : null;
@@ -2597,6 +2704,15 @@ app.post('/api/notifications/send-report', requireActiveAuth, requireRole(['RECE
     const cleanPhone = sanitizeString(phone, 20);
 
     const tenant = await resolveActiveLabTenant(req);
+    const ownedOrder = cleanOrderId
+      ? await prisma.testOrder.findFirst({ where: { orderNumber: cleanOrderId, tenantId: tenant.id }, select: { id: true } })
+      : null;
+    if (!ownedOrder) {
+      return res.status(404).json({
+        success: false,
+        error: 'Order not found in your laboratory. Cannot dispatch report notification.'
+      });
+    }
     const role = req.user!.role;
     if (
       !['RECEPTIONIST', 'PATHOLOGIST', 'LAB_ADMIN', 'SUPER_ADMIN'].includes(role) &&
